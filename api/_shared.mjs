@@ -39,7 +39,7 @@ export function resolveTextUpstream() {
       providerId: 'deepseek-gateway',
       providerKey: 'deepseek',
       endpoint: 'https://api.deepseek.com/chat/completions',
-      model: (process.env.DEEPSEEK_MODEL ?? 'deepseek-chat').trim() || 'deepseek-chat',
+      model: (process.env.DEEPSEEK_MODEL ?? 'deepseek-flash').trim() || 'deepseek-flash',
       apiKey: deepseekKey,
     };
   }

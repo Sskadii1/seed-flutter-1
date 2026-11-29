@@ -1,5 +1,19 @@
+import fs from 'node:fs';
 import http from 'node:http';
+import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import {
+  TALK_SESSION_LIMITS,
+  buildTalkHealthPayload,
+  handleTalkAsr,
+  handleTalkPedagogy,
+  handleTalkPreflight,
+  handleTalkPronunciation,
+  handleTalkSessionSetup,
+  handleTalkTts,
+  handleTalkVoicePreview,
+  resolveTalkEnv,
+} from '../../api/_talk-shared.mjs';
 
 const MAX_BODY_BYTES = 512 * 1024;
 const DEFAULT_TIMEOUT_MS = 12000;
@@ -87,7 +101,10 @@ export function createGatewayServer(options = {}) {
   const allowOrigin = options.allowOrigin ?? process.env.SEED_GATEWAY_ALLOW_ORIGIN ?? '*';
   const authToken = options.authToken ?? process.env.SEED_GATEWAY_TOKEN ?? '';
   const openaiKey = options.openaiKey ?? process.env.OPENAI_API_KEY ?? '';
-  const geminiKey = options.geminiKey ?? process.env.GEMINI_API_KEY ?? '';
+  let geminiKey = options.geminiKey ?? process.env.GEMINI_API_KEY ?? '';
+  const deepseekKey = options.deepseekKey ?? process.env.DEEPSEEK_API_KEY ?? '';
+  let talkEnv = resolveTalkEnv(options);
+  const envLocalPath = options.envLocalPath ?? '';
   const rateLimitMax = options.rateLimitMax ?? 30;
   const rateLimitWindowMs = options.rateLimitWindowMs ?? 60_000;
   const upstreamFetch = options.fetchImpl ?? globalThis.fetch;
@@ -124,6 +141,14 @@ export function createGatewayServer(options = {}) {
         apiKey: openaiKey,
       };
     }
+    if (deepseekKey) {
+      return {
+        providerId: 'deepseek-gateway',
+        model: options.deepseekModel ?? talkEnv.deepseekModel,
+        endpoint: talkEnv.deepseekChatEndpoint,
+        apiKey: deepseekKey,
+      };
+    }
     return null;
   };
 
@@ -143,11 +168,28 @@ export function createGatewayServer(options = {}) {
         200,
         {
           ok: true,
-          providers: { gemini: Boolean(geminiKey), openai: Boolean(openaiKey) },
+          providers: {
+            deepseek: Boolean(deepseekKey),
+            gemini: Boolean(geminiKey),
+            openai: Boolean(openaiKey),
+          },
+          tutorReady: Boolean(deepseekKey || geminiKey || openaiKey),
+          visionReady: Boolean(geminiKey || openaiKey || deepseekKey),
           authRequired: Boolean(authToken),
         },
         allowOrigin
       );
+      return;
+    }
+
+    if (req.method === 'GET' && urlPath === '/api/talk/health') {
+      sendJson(res, 200, buildTalkHealthPayload(talkEnv, Boolean(authToken)), allowOrigin);
+      return;
+    }
+
+    if (req.method === 'GET' && urlPath === '/api/talk/preflight') {
+      const result = await handleTalkPreflight(talkEnv, upstreamFetch);
+      sendJson(res, result.status, result.payload, allowOrigin);
       return;
     }
 
@@ -361,6 +403,201 @@ export function createGatewayServer(options = {}) {
       return;
     }
 
+    if (req.method === 'POST' && urlPath === '/api/talk/preflight') {
+      const result = await handleTalkPreflight(talkEnv, upstreamFetch);
+      sendJson(res, result.status, result.payload, allowOrigin);
+      return;
+    }
+
+    if (req.method === 'POST' && urlPath === '/api/talk/voice-preview') {
+      let body;
+      try {
+        body = await readJsonBody(req);
+      } catch (err) {
+        sendJson(res, err.status || 400, { error: err.message }, allowOrigin);
+        return;
+      }
+      const result = await handleTalkVoicePreview(body, talkEnv, upstreamFetch);
+      if (result.isBinary) {
+        setCorsHeaders(res, allowOrigin);
+        res.writeHead(result.status, { 'Content-Type': result.contentType });
+        res.end(result.buffer);
+      } else {
+        sendJson(res, result.status, result.payload, allowOrigin);
+      }
+      return;
+    }
+
+    if (req.method === 'POST' && urlPath === '/api/talk/configure-local') {
+      const remoteAddr = req.socket?.remoteAddress || '';
+      const isLoopback =
+        remoteAddr === '127.0.0.1' || remoteAddr === '::1' || remoteAddr === '::ffff:127.0.0.1';
+      if (!isLoopback) {
+        sendJson(res, 403, { error: 'LOOPBACK_ONLY' }, allowOrigin);
+        return;
+      }
+      let body;
+      try {
+        body = await readJsonBody(req);
+      } catch (err) {
+        sendJson(res, err.status || 400, { error: err.message }, allowOrigin);
+        return;
+      }
+      const nextKey = typeof body?.geminiApiKey === 'string' ? body.geminiApiKey.trim() : '';
+      const nextModel =
+        typeof body?.geminiLiveModel === 'string' && body.geminiLiveModel.trim()
+          ? body.geminiLiveModel.trim()
+          : 'gemini-3.8-live';
+      if (!nextKey || nextKey.length < 12) {
+        sendJson(
+          res,
+          400,
+          { ok: false, preflightStatus: 'AUTHENTICATION_FAILED', message: 'API key không hợp lệ.' },
+          allowOrigin
+        );
+        return;
+      }
+      const candidateEnv = {
+        ...talkEnv,
+        geminiKey: nextKey,
+        geminiLiveModel: nextModel,
+        seedTalkProvider: 'gemini-live',
+      };
+      const preflight = await handleTalkPreflight(candidateEnv, upstreamFetch);
+      if (!preflight.payload?.ok) {
+        sendJson(res, preflight.status, preflight.payload, allowOrigin);
+        return;
+      }
+
+      // Safely merge into gitignored .env.local without overwriting existing DeepSeek credentials
+      if (envLocalPath) {
+        const existingLines = fs.existsSync(envLocalPath)
+          ? fs.readFileSync(envLocalPath, 'utf8').split(/\r?\n/)
+          : [];
+        const kv = new Map();
+        for (const line of existingLines) {
+          const m = line.match(/^\s*([A-Za-z0-9_]+)\s*=(.*)$/);
+          if (m) kv.set(m[1], m[2]);
+        }
+        kv.set('GEMINI_API_KEY', nextKey);
+        kv.set('GEMINI_LIVE_MODEL', nextModel);
+        kv.set('SEED_TALK_PROVIDER', 'gemini-live');
+        const out = Array.from(kv.entries())
+          .map(([k, v]) => `${k}=${v}`)
+          .join('\n');
+        fs.writeFileSync(envLocalPath, `${out}\n`, 'utf8');
+      }
+
+      geminiKey = nextKey;
+      talkEnv = candidateEnv;
+      process.env.GEMINI_API_KEY = nextKey;
+      process.env.GEMINI_LIVE_MODEL = nextModel;
+      process.env.SEED_TALK_PROVIDER = 'gemini-live';
+
+      sendJson(
+        res,
+        200,
+        {
+          ok: true,
+          preflightStatus: preflight.payload.preflightStatus,
+          model: nextModel,
+          health: buildTalkHealthPayload(talkEnv, Boolean(authToken)),
+        },
+        allowOrigin
+      );
+      return;
+    }
+
+    if (req.method === 'POST' && urlPath === '/api/talk/session') {
+      let body;
+      try {
+        body = await readJsonBody(req);
+      } catch (err) {
+        sendJson(res, err.status || 400, { error: err.message }, allowOrigin);
+        return;
+      }
+      const result = await handleTalkSessionSetup(body, talkEnv, upstreamFetch);
+      sendJson(res, result.status, result.payload, allowOrigin);
+      return;
+    }
+
+    if (req.method === 'POST' && urlPath === '/api/talk/pedagogy') {
+      let body;
+      try {
+        body = await readJsonBody(req);
+      } catch (err) {
+        sendJson(res, err.status || 400, { error: err.message, actions: [] }, allowOrigin);
+        return;
+      }
+      const result = await handleTalkPedagogy(body, talkEnv, upstreamFetch);
+      sendJson(res, result.status, result.payload, allowOrigin);
+      return;
+    }
+
+    if (req.method === 'POST' && urlPath === '/api/talk/asr') {
+      let body;
+      try {
+        body = await readJsonBody(req, TALK_SESSION_LIMITS.maxAudioChunkBytes + 64 * 1024);
+      } catch (err) {
+        sendJson(res, err.status || 400, { error: err.message }, allowOrigin);
+        return;
+      }
+      const b64 = typeof body?.audioBase64 === 'string' ? body.audioBase64 : '';
+      const audioBytes = b64 ? Buffer.from(b64, 'base64') : null;
+      const result = await handleTalkAsr(
+        audioBytes,
+        typeof body?.mimeType === 'string' ? body.mimeType : 'audio/wav',
+        talkEnv,
+        upstreamFetch
+      );
+      sendJson(res, result.status, result.payload, allowOrigin);
+      return;
+    }
+
+    if (req.method === 'POST' && urlPath === '/api/talk/tts') {
+      let body;
+      try {
+        body = await readJsonBody(req);
+      } catch (err) {
+        sendJson(res, err.status || 400, { error: err.message }, allowOrigin);
+        return;
+      }
+      const result = await handleTalkTts(body, talkEnv, upstreamFetch);
+      if (result.isBinary) {
+        setCorsHeaders(res, allowOrigin);
+        res.writeHead(result.status, { 'Content-Type': result.contentType });
+        res.end(result.buffer);
+      } else {
+        sendJson(res, result.status, result.payload, allowOrigin);
+      }
+      return;
+    }
+
+    if (req.method === 'POST' && urlPath === '/api/talk/pronunciation') {
+      let body;
+      try {
+        body = await readJsonBody(req, TALK_SESSION_LIMITS.maxAudioChunkBytes + 64 * 1024);
+      } catch (err) {
+        sendJson(
+          res,
+          err.status || 400,
+          { status: 'ACOUSTIC_EVIDENCE_UNAVAILABLE', provider: 'none', reason: err.message },
+          allowOrigin
+        );
+        return;
+      }
+      const b64 = typeof body?.audioBase64 === 'string' ? body.audioBase64 : '';
+      const audioBytes = b64 ? Buffer.from(b64, 'base64') : null;
+      const result = await handleTalkPronunciation(
+        audioBytes,
+        typeof body?.referenceText === 'string' ? body.referenceText : '',
+        talkEnv,
+        upstreamFetch
+      );
+      sendJson(res, result.status, result.payload, allowOrigin);
+      return;
+    }
+
     sendJson(res, 404, { error: 'NOT_FOUND' }, allowOrigin);
   });
 
@@ -368,9 +605,17 @@ export function createGatewayServer(options = {}) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const envLocalPath = path.resolve(path.dirname(process.argv[1]), '..', '..', '.env.local');
+  if (fs.existsSync(envLocalPath) && typeof process.loadEnvFile === 'function') {
+    try {
+      process.loadEnvFile(envLocalPath);
+    } catch {
+      // Ignore unreadable local env file
+    }
+  }
   const port = Number(process.env.PORT || 8787);
-  const srv = createGatewayServer();
+  const srv = createGatewayServer({ envLocalPath });
   srv.listen(port, '127.0.0.1', () => {
-    console.log(`SEED Wonder Board AI Gateway listening on http://127.0.0.1:${port}`);
+    console.log(`SEED Wonder Board & Talk AI Gateway listening on http://127.0.0.1:${port}`);
   });
 }

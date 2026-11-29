@@ -11,9 +11,9 @@
       "totalAnimMs": 2581,
       "queueMultiplier": 1,
       "speedFactor": 1,
-      "startedAtMs": 1795747699275,
-      "cloudDoneAtMs": 1795747700108,
-      "actualCloudMs": 833
+      "startedAtMs": 1795977040803,
+      "cloudDoneAtMs": 1795977041633,
+      "actualCloudMs": 830
     },
     {
       "label": "A02_medium",
@@ -26,9 +26,9 @@
       "totalAnimMs": 3021,
       "queueMultiplier": 1,
       "speedFactor": 1,
-      "startedAtMs": 1795747700157,
-      "cloudDoneAtMs": 1795747701427,
-      "actualCloudMs": 1270
+      "startedAtMs": 1795977041720,
+      "cloudDoneAtMs": 1795977042983,
+      "actualCloudMs": 1263
     },
     {
       "label": "A03_large",
@@ -41,9 +41,9 @@
       "totalAnimMs": 3559,
       "queueMultiplier": 1,
       "speedFactor": 1,
-      "startedAtMs": 1795747701492,
-      "cloudDoneAtMs": 1795747703290,
-      "actualCloudMs": 1798
+      "startedAtMs": 1795977043016,
+      "cloudDoneAtMs": 1795977044816,
+      "actualCloudMs": 1800
     }
   ],
   "zooms": [
@@ -80,7 +80,7 @@
   ],
   "checks": {
     "fontLoaded": {
-      "preEpoch": 2,
+      "preEpoch": 3,
       "epoch": 3,
       "tspanCount": 56,
       "families": [
@@ -106,10 +106,10 @@
           "totalAnimMs": 1267,
           "queueMultiplier": 0.55,
           "speedFactor": 1,
-          "startedAtMs": 1795747703364,
-          "cloudDoneAtMs": 1795747703875,
-          "actualCloudMs": 511,
-          "actualTextMs": 849
+          "startedAtMs": 1795977044884,
+          "cloudDoneAtMs": 1795977045383,
+          "actualCloudMs": 499,
+          "actualTextMs": 850
         },
         "mix_ann_6_1": {
           "cloudMs": 717,
@@ -121,10 +121,10 @@
           "totalAnimMs": 1699,
           "queueMultiplier": 0.78,
           "speedFactor": 1,
-          "startedAtMs": 1795747704740,
-          "cloudDoneAtMs": 1795747705474,
+          "startedAtMs": 1795977046249,
+          "cloudDoneAtMs": 1795977046983,
           "actualCloudMs": 734,
-          "actualTextMs": 1022
+          "actualTextMs": 1050
         },
         "mix_ann_6_2": {
           "cloudMs": 752,
@@ -136,10 +136,10 @@
           "totalAnimMs": 1835,
           "queueMultiplier": 0.78,
           "speedFactor": 1,
-          "startedAtMs": 1795747706513,
-          "cloudDoneAtMs": 1795747707263,
-          "actualCloudMs": 750,
-          "actualTextMs": 1146
+          "startedAtMs": 1795977048049,
+          "cloudDoneAtMs": 1795977048800,
+          "actualCloudMs": 751,
+          "actualTextMs": 1134
         },
         "mix_ann_6_3": {
           "cloudMs": 981,
@@ -151,10 +151,10 @@
           "totalAnimMs": 2278,
           "queueMultiplier": 1,
           "speedFactor": 1,
-          "startedAtMs": 1795747708426,
-          "cloudDoneAtMs": 1795747709411,
-          "actualCloudMs": 985,
-          "actualTextMs": 1366
+          "startedAtMs": 1795977049950,
+          "cloudDoneAtMs": 1795977050933,
+          "actualCloudMs": 983,
+          "actualTextMs": 1367
         }
       },
       "strokes": 5,

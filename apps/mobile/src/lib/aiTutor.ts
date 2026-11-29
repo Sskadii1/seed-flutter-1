@@ -643,7 +643,7 @@ export async function askAiTutor(params: {
         : 'https://api.openai.com/v1/chat/completions';
     const defaultModel =
       provider === 'deepseek'
-        ? 'deepseek-chat'
+        ? 'deepseek-flash'
         : provider === 'gemini'
         ? 'gemini-2.5-flash'
         : 'gpt-4o-mini';

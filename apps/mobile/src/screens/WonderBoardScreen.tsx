@@ -11,6 +11,7 @@ import {
 } from 'react-native';
 import {
   AdaptiveAiProfile,
+  TalkWonderBoardPayload,
   WONDER_BOARD_THEMES,
   WonderAiMode,
   WonderAnimationSpeed,
@@ -89,6 +90,8 @@ interface WonderBoardScreenProps {
   sidebarCollapsed: boolean;
   onToggleSidebar: () => void;
   onRecordLearningEvents: (events: WonderLearningEvent[]) => void;
+  incomingTalkPayload?: TalkWonderBoardPayload | null;
+  onConsumeTalkPayload?: () => void;
 }
 
 interface WebCanvasContextLike {
@@ -749,6 +752,8 @@ const WonderAiChalkOverlay = React.memo(function WonderAiChalkOverlay({
   >({});
   const lastFrameMsRef = useRef<number>(Date.now());
   const pauseAccRef = useRef<Record<string, number>>({});
+  const onAnnotationPhaseCompletedRef = useRef(onAnnotationPhaseCompleted);
+  onAnnotationPhaseCompletedRef.current = onAnnotationPhaseCompleted;
   const [prefersReducedMotion, setPrefersReducedMotion] = useState<boolean>(() => {
     const g = globalThis as unknown as {
       matchMedia?: (q: string) => { matches: boolean };
@@ -864,9 +869,15 @@ const WonderAiChalkOverlay = React.memo(function WonderAiChalkOverlay({
             completed: false,
           };
         if (alreadyDone && !ann.animation_progress?.completed) {
-          newlyInstantCompletedIds.push(ann.annotation_id);
+          // handled below via lifecycle_state check
         }
         changed = true;
+      }
+      if (
+        (forceInstantNow || ann.animation_progress?.completed) &&
+        ann.lifecycle_state !== 'completed'
+      ) {
+        newlyInstantCompletedIds.push(ann.annotation_id);
       }
     }
 
@@ -878,12 +889,12 @@ const WonderAiChalkOverlay = React.memo(function WonderAiChalkOverlay({
     if (newlyInstantCompletedIds.length > 0) {
       const timer = setTimeout(() => {
         for (const id of newlyInstantCompletedIds) {
-          onAnnotationPhaseCompleted(id);
+          onAnnotationPhaseCompletedRef.current(id);
         }
       }, 0);
       return () => clearTimeout(timer);
     }
-  }, [activeAnnotations, board.animationSpeed, prefersReducedMotion, onAnnotationPhaseCompleted]);
+  }, [activeAnnotations, board.animationSpeed, prefersReducedMotion]);
 
   // Single-teacher sequential animation loop (priority-aware adaptive queue, latched durations)
   useEffect(() => {
@@ -1500,6 +1511,8 @@ export function WonderBoardScreen({
   sidebarCollapsed,
   onToggleSidebar,
   onRecordLearningEvents,
+  incomingTalkPayload = null,
+  onConsumeTalkPayload,
 }: WonderBoardScreenProps) {
   const { width: winWidth, height: winHeight } = useWindowDimensions();
 
@@ -1672,6 +1685,58 @@ export function WonderBoardScreen({
     if (latestBoardRef.current.teacherState === st) return;
     updateActiveBoard((b) => ({ ...b, teacherState: st }));
   };
+
+  const consumedTalkPayloadsRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    if (!incomingTalkPayload) return;
+    if (consumedTalkPayloadsRef.current.has(incomingTalkPayload.payloadId)) return;
+    consumedTalkPayloadsRef.current.add(incomingTalkPayload.payloadId);
+
+    updateActiveBoard((b) => {
+      const occupiedBoxes = [
+        ...b.strokes.filter((s) => !s.deleted).map((s) => s.bbox),
+        ...b.annotations.filter((a) => a.status === 'active').map((a) => a.note_geometry),
+        ...b.teachingCards.map((c) => c.geometry),
+      ];
+      const placement = computeCollisionFreePlacement({
+        targetBox: { minX: 48, minY: 48, maxX: 280, maxY: 112, width: 232, height: 64 },
+        desiredWidth: 320,
+        desiredHeight: 168,
+        preferredOrder: ['below', 'right', 'above', 'left'],
+        occupiedBoxes,
+      });
+
+      const breakdown: Array<{ token: string; meaningVi: string }> = [
+        { token: incomingTalkPayload.originalKo, meaningVi: 'Câu gốc' },
+      ];
+      if (incomingTalkPayload.correctedKo) {
+        breakdown.push({
+          token: incomingTalkPayload.correctedKo,
+          meaningVi: 'Cách diễn đạt chuẩn / tự nhiên',
+        });
+      }
+
+      const card = {
+        cardId: `card_talk_${incomingTalkPayload.payloadId}`,
+        boardId: b.id,
+        sourceRevision: b.revision,
+        geometry: placement.noteBox,
+        titleVi: incomingTalkPayload.titleVi,
+        koreanPhrase: incomingTalkPayload.correctedKo ?? incomingTalkPayload.originalKo,
+        explanationVi: incomingTalkPayload.explanationVi,
+        breakdown,
+        learningConceptIds: incomingTalkPayload.conceptIds,
+        createdAt: incomingTalkPayload.createdAt,
+      };
+
+      return {
+        ...b,
+        teachingCards: [...b.teachingCards, card],
+      };
+    });
+
+    onConsumeTalkPayload?.();
+  }, [incomingTalkPayload]);
 
   const handleSelectTheme = (nextThemeId: WonderBoardThemeId) => {
     const nextTheme = WONDER_BOARD_THEMES[nextThemeId];

@@ -9,3 +9,6 @@ export * from './wonder-context';
 export * from './wonder-tutor';
 export * from './wonder-benchmark-v3';
 export * from './wonder-typography';
+export * from './seed-talk-prompts';
+export * from './seed-talk-state';
+export * from './seed-talk-pedagogy';

@@ -2,8 +2,16 @@ import React, { useEffect, useState } from 'react';
 import { Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
-import type { Exercise, FsrsGrade, WonderLearningEvent } from '@seed/schema';
+import type {
+  Exercise,
+  FsrsGrade,
+  TalkLearningEvent,
+  TalkWonderBoardPayload,
+  WonderLearningEvent,
+} from '@seed/schema';
 import {
+  applyTalkLearningEventsToProfile,
+  applyTalkReviewItemsToCards,
   applyWonderLearningEventsToProfile,
   inferExerciseErrorCategory,
 } from '@seed/learning-engine';
@@ -24,13 +32,15 @@ import { DictionaryScreen } from './screens/DictionaryScreen';
 import { RetentionDashboardScreen } from './screens/RetentionDashboardScreen';
 import { AiTutorScreen } from './screens/AiTutorScreen';
 import { WonderBoardScreen } from './screens/WonderBoardScreen';
+import { SeedTalkScreen } from './screens/SeedTalkScreen';
 import { LessonPlayerModal, type ActiveLessonSession } from './screens/LessonPlayerModal';
 import { buildMangaCoachingBubble } from './lib/aiTutor';
 
-type TabKey = 'learn' | 'review' | 'dict' | 'stats' | 'chat' | 'board';
+type TabKey = 'learn' | 'talk' | 'board' | 'review' | 'dict' | 'stats' | 'chat';
 
 const TABS: Array<{ key: TabKey; label: string; mobileLabel: string; badge: BadgeName }> = [
   { key: 'learn', label: 'Lộ trình', mobileLabel: 'Lộ trình', badge: 'sprout' },
+  { key: 'talk', label: 'SEED Talk', mobileLabel: 'Talk', badge: 'talk' },
   { key: 'board', label: 'Wonder Board', mobileLabel: 'Bảng AI', badge: 'board' },
   { key: 'review', label: 'Ôn tập', mobileLabel: 'Ôn tập', badge: 'brain' },
   { key: 'dict', label: 'Từ điển', mobileLabel: 'Từ điển', badge: 'book' },
@@ -47,6 +57,13 @@ export default function App() {
   const [bubbleDismissed, setBubbleDismissed] = useState(false);
   const [focusCoachingSeq, setFocusCoachingSeq] = useState(0);
   const [boardFullscreen, setBoardFullscreen] = useState(false);
+  const [incomingTalkPayload, setIncomingTalkPayload] = useState<TalkWonderBoardPayload | null>(null);
+  const [talkCallStatus, setTalkCallStatus] = useState<{
+    active: boolean;
+    micActive: boolean;
+    muted: boolean;
+  }>({ active: false, micActive: false, muted: false });
+  const [externalEndTalkSeq, setExternalEndTalkSeq] = useState(0);
 
   const coaching = buildMangaCoachingBubble(state);
 
@@ -120,6 +137,33 @@ export default function App() {
     });
   };
 
+  const handleRecordTalkEvents = (events: TalkLearningEvent[]) => {
+    const confirmed = events.filter((e) => e.confirmed);
+    if (confirmed.length === 0) return;
+    setState((prev) => {
+      const seenKeys = new Set(prev.recordedTalkEventKeys ?? []);
+      const nextProfile = applyTalkLearningEventsToProfile(
+        prev.aiProfile,
+        confirmed,
+        seenKeys
+      );
+      const nextCards = applyTalkReviewItemsToCards(prev.cards, confirmed);
+      const nextState: SeedLearningState = {
+        ...prev,
+        cards: nextCards,
+        aiProfile: nextProfile,
+        recordedTalkEventKeys: Array.from(seenKeys).slice(-300),
+      };
+      saveLearningState(nextState);
+      return nextState;
+    });
+  };
+
+  const handleOpenWonderBoardFromTalk = (payload: TalkWonderBoardPayload) => {
+    setIncomingTalkPayload(payload);
+    setActiveTab('board');
+  };
+
   const openAiWithCoaching = () => {
     setBubbleDismissed(true);
     setActiveTab('chat');
@@ -164,6 +208,7 @@ export default function App() {
                       {t.key === 'chat' &&
                         activeTab !== 'chat' &&
                         activeTab !== 'board' &&
+                        activeTab !== 'talk' &&
                         !bubbleDismissed && (
                         <View nativeID="seed-manga-popup" style={styles.mangaBubbleWrap}>
                           <View style={styles.mangaBubbleTailTop} />
@@ -233,8 +278,47 @@ export default function App() {
             )}
 
             <View style={styles.screenArea}>
+              {activeTab !== 'talk' && talkCallStatus.active && (
+                <View nativeID="seed-talk-active-banner" style={styles.activeCallBanner}>
+                  <Text style={styles.activeCallText}>
+                    Cuộc gọi SEED Talk đang mở • {talkCallStatus.muted ? 'Mic đang tắt' : 'Mic đang bật'}
+                  </Text>
+                  <View style={styles.activeCallActions}>
+                    <Pressable
+                      style={styles.activeCallReturnBtn}
+                      onPress={() => setActiveTab('talk')}
+                    >
+                      <Text style={styles.activeCallReturnText}>Quay lại cuộc gọi</Text>
+                    </Pressable>
+                    <Pressable
+                      style={styles.activeCallEndBtn}
+                      onPress={() => setExternalEndTalkSeq((n) => n + 1)}
+                    >
+                      <Text style={styles.activeCallEndText}>Kết thúc</Text>
+                    </Pressable>
+                  </View>
+                </View>
+              )}
+
               {activeTab === 'learn' && (
                 <LearnMapScreen state={state} onStartSession={setActiveSession} />
+              )}
+              {(activeTab === 'talk' || talkCallStatus.active) && (
+                <View
+                  style={
+                    activeTab === 'talk'
+                      ? styles.talkTabVisible
+                      : styles.talkTabBackground
+                  }
+                >
+                  <SeedTalkScreen
+                    learningState={state}
+                    onRecordTalkEvents={handleRecordTalkEvents}
+                    onOpenWonderBoard={handleOpenWonderBoardFromTalk}
+                    onCallActiveChange={setTalkCallStatus}
+                    externalEndCallSeq={externalEndTalkSeq}
+                  />
+                </View>
               )}
               {activeTab === 'review' && (
                 <ReviewQueueScreen state={state} onStartSession={setActiveSession} />
@@ -256,11 +340,13 @@ export default function App() {
                   sidebarCollapsed={boardFullscreen}
                   onToggleSidebar={() => setBoardFullscreen((v) => !v)}
                   onRecordLearningEvents={handleRecordWonderEvents}
+                  incomingTalkPayload={incomingTalkPayload}
+                  onConsumeTalkPayload={() => setIncomingTalkPayload(null)}
                 />
               )}
             </View>
 
-            {!isWide && activeTab !== 'chat' && activeTab !== 'board' && !bubbleDismissed && (
+            {!isWide && activeTab !== 'chat' && activeTab !== 'board' && activeTab !== 'talk' && !bubbleDismissed && (
               <View style={styles.mobileMangaWrap}>
                 <View nativeID="seed-manga-mobile" style={styles.mobileMangaBubble}>
                   <View style={styles.mangaBubbleTopRow}>
@@ -445,6 +531,36 @@ const styles = StyleSheet.create({
   },
   mobilePillText: { fontSize: 12.5, fontWeight: '600', color: '#2C221E' },
   screenArea: { flex: 1, minHeight: 0, minWidth: 0, overflow: 'hidden', backgroundColor: '#FFFFFF' },
+  talkTabVisible: { flex: 1, minHeight: 0 },
+  talkTabBackground: { display: 'none' },
+  activeCallBanner: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    backgroundColor: '#EEF6F0',
+    borderBottomWidth: 1,
+    borderBottomColor: '#B8D4C0',
+  },
+  activeCallText: { fontSize: 12.5, fontWeight: '700', color: '#244A32' },
+  activeCallActions: { flexDirection: 'row', gap: 8 },
+  activeCallReturnBtn: {
+    backgroundColor: '#3E7B52',
+    borderRadius: 99,
+    paddingHorizontal: 12,
+    paddingVertical: 5,
+  },
+  activeCallReturnText: { fontSize: 12, fontWeight: '700', color: '#FFFFFF' },
+  activeCallEndBtn: {
+    backgroundColor: '#C84B64',
+    borderRadius: 99,
+    paddingHorizontal: 12,
+    paddingVertical: 5,
+  },
+  activeCallEndText: { fontSize: 12, fontWeight: '700', color: '#FFFFFF' },
   bottomBar: {
     flexDirection: 'row',
     flexShrink: 0,

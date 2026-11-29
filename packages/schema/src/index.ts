@@ -364,3 +364,4 @@ export const unit0Data = unit0Json as Unit0Content;
 export const unit1Data = unit1Json as Unit1Content;
 
 export * from './wonder-board';
+export * from './seed-talk';

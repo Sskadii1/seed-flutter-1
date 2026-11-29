@@ -13,7 +13,8 @@ export type BadgeName =
   | 'check'
   | 'hint'
   | 'chat'
-  | 'board';
+  | 'board'
+  | 'talk';
 
 interface GeometricBadgeProps {
   name: BadgeName;
@@ -33,6 +34,7 @@ const BADGE_THEMES: Record<BadgeName, { bg: string; border: string }> = {
   hint: { bg: '#D97706', border: '#B45309' },
   chat: { bg: '#3E7B52', border: '#2D5D3D' },
   board: { bg: '#B08968', border: '#8D6B4C' },
+  talk: { bg: '#3E7B52', border: '#2D5D3D' },
 };
 
 export function GeometricBadge({ name, size = 30 }: GeometricBadgeProps) {
@@ -207,6 +209,13 @@ export function GeometricBadge({ name, size = 30 }: GeometricBadgeProps) {
         >
           <View style={{ width: size * 0.34, height: 2, backgroundColor: '#2C221E', borderRadius: 2 }} />
           <View style={{ width: size * 0.24, height: 2, backgroundColor: '#3E7B52', borderRadius: 2, alignSelf: 'flex-start', marginLeft: 3 }} />
+        </View>
+      )}
+      {name === 'talk' && (
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 2 }}>
+          <View style={{ width: 2.5, height: size * 0.24, borderRadius: 2, backgroundColor: '#F4ECE1' }} />
+          <View style={{ width: 2.5, height: size * 0.42, borderRadius: 2, backgroundColor: '#FFFDF9' }} />
+          <View style={{ width: 2.5, height: size * 0.28, borderRadius: 2, backgroundColor: '#F4ECE1' }} />
         </View>
       )}
     </View>
