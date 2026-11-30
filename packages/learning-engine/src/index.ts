@@ -13,3 +13,6 @@ export * from './wonder-hierarchy';
 export * from './wonder-english';
 export * from './wonder-handwriting-synth';
 export * from './wonder-hangul';
+export * from './seed-talk-prompts';
+export * from './seed-talk-state';
+export * from './seed-talk-pedagogy';

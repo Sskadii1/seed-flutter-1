@@ -30,6 +30,7 @@ export interface SeedLearningState {
   simulatedNowOffsetDays: number;
   aiProfile: AdaptiveAiProfile;
   recordedWonderEventKeys?: string[];
+  recordedTalkEventKeys?: string[];
 }
 
 const STORAGE_KEY = 'seed_korean_learning_state_v1';
@@ -76,6 +77,7 @@ export function createInitialState(): SeedLearningState {
     simulatedNowOffsetDays: 0,
     aiProfile: createInitialAiProfile(),
     recordedWonderEventKeys: [],
+    recordedTalkEventKeys: [],
   };
 }
 
@@ -312,6 +314,7 @@ export function runDemo30DaySimulation(): SeedLearningState {
     streakDays: 14,
     simulatedNowOffsetDays: 0,
     aiProfile,
+    recordedTalkEventKeys: [],
   };
   saveLearningState(state);
   return state;
