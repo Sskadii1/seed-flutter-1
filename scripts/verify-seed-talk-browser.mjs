@@ -194,11 +194,14 @@ async function main() {
       `(() => {
         const canvas = document.querySelector('#seed-talk-screen canvas');
         const rect = canvas ? canvas.getBoundingClientRect() : null;
+        const voiceSelector = document.querySelector('#seed-talk-voice-selector');
         return {
           hasScreen: Boolean(document.querySelector('#seed-talk-screen')),
           hasStartBtn: Boolean(document.querySelector('#seed-talk-start-call')),
-          hasVoiceSelector: Boolean(document.querySelector('#seed-talk-voice-selector')),
-          initialVoice: document.querySelector('#seed-talk-voice-name')?.textContent?.trim() || '',
+          hasVoiceSelector: Boolean(voiceSelector),
+          initialVoice: voiceSelector?.querySelector('[aria-checked="true"]')?.id || '',
+          hasIdleVoiceCaption: Boolean(document.querySelector('#seed-talk-orb-state')),
+          hasVoiceText: Boolean(voiceSelector?.textContent.replaceAll('‹', '').replaceAll('›', '').trim()),
           hasGeminiSetup: Boolean(document.querySelector('#seed-talk-gemini-setup')),
           gateText: document.querySelector('#seed-talk-provider-gate')?.textContent || '',
           subtitlesDefaultVisible: Boolean(document.querySelector('#seed-talk-subtitles')),
@@ -211,9 +214,12 @@ async function main() {
     assert.equal(talkRendered.hasScreen, true);
     assert.equal(talkRendered.hasStartBtn, true);
     assert.equal(talkRendered.hasVoiceSelector, true);
-    assert.equal(talkRendered.initialVoice, 'Yuna');
+    assert.equal(talkRendered.initialVoice, 'seed-talk-voice-yuna');
+    assert.equal(talkRendered.hasIdleVoiceCaption, false);
+    assert.equal(talkRendered.hasVoiceText, false);
     assert.equal(talkRendered.hasGeminiSetup, true);
-    assert.ok(talkRendered.gateText.includes('GEMINI_3_8_LIVE_UNCONFIGURED'));
+    assert.ok(talkRendered.gateText.includes('Cần cấu hình kết nối'));
+    assert.doesNotMatch(talkRendered.gateText, /gemini/i);
     assert.equal(talkRendered.subtitlesDefaultVisible, false, 'Subtitles must be hidden by default');
     assert.ok(talkRendered.orbWidth >= 180 && talkRendered.orbHeight >= 180, 'Fluid Voice Orb canvas must render large');
     assert.equal(talkRendered.leakedKey, false, 'Provider secret must never leak into DOM');
@@ -221,13 +227,13 @@ async function main() {
     // Cycle Voice Selection: Yuna -> Haru -> Min -> Yuna
     await evalJs(cdp, `document.querySelector('#seed-talk-voice-next').click(); true;`);
     await new Promise((r) => setTimeout(r, 150));
-    const voice2 = await evalJs(cdp, `document.querySelector('#seed-talk-voice-name')?.textContent?.trim()`);
-    assert.equal(voice2, 'Haru');
+    const voice2 = await evalJs(cdp, `document.querySelector('#seed-talk-voice-selector [aria-checked="true"]')?.id`);
+    assert.equal(voice2, 'seed-talk-voice-haru');
 
     await evalJs(cdp, `document.querySelector('#seed-talk-voice-next').click(); true;`);
     await new Promise((r) => setTimeout(r, 150));
-    const voice3 = await evalJs(cdp, `document.querySelector('#seed-talk-voice-name')?.textContent?.trim()`);
-    assert.equal(voice3, 'Min');
+    const voice3 = await evalJs(cdp, `document.querySelector('#seed-talk-voice-selector [aria-checked="true"]')?.id`);
+    assert.equal(voice3, 'seed-talk-voice-min');
 
     await evalJs(cdp, `document.querySelector('#seed-talk-voice-prev').click(); true;`);
     await evalJs(cdp, `document.querySelector('#seed-talk-voice-prev').click(); true;`);
@@ -258,8 +264,8 @@ async function main() {
     assert.equal(activeState.readyState, 'live');
     assert.equal(activeState.enabled, true);
     assert.equal(activeState.hasEndBtn, true);
-    assert.ok(activeState.errorBanner.includes('LIVE_VOICE_VALIDATION_BLOCKED'));
-    assert.ok(!activeState.connLabel.includes('DeepSeek'), 'Must NEVER silently downgrade to DeepSeek Turn-Based');
+    assert.equal(activeState.errorBanner, 'Micro đã bật. Cuộc gọi cần được cấu hình trước khi kết nối.');
+    assert.equal(activeState.connLabel, 'Chưa kết nối');
     assert.equal(activeState.subtitlesHidden, true, 'Subtitles must stay hidden until toggled on');
     await snap(cdp, 'talk-02-desktop-mic-active.png');
 
@@ -328,7 +334,8 @@ async function main() {
     await evalJs(cdp, `document.querySelector('#seed-talk-diagnostics-toggle').click(); true;`);
     await new Promise((r) => setTimeout(r, 200));
     const diagText = await evalJs(cdp, `document.querySelector('#seed-talk-diagnostics-panel')?.textContent || ''`);
-    assert.ok(diagText.includes('gemini-3.8-live'), 'Diagnostics panel must display actual target model ID');
+    assert.ok(diagText.includes('transport:'), 'Diagnostics must display the transport');
+    assert.doesNotMatch(diagText, /gemini/i);
     assert.ok(!diagText.includes('mock-deepseek-only-never-leak'), 'Diagnostics must never print secrets');
     await evalJs(cdp, `document.querySelector('#seed-talk-settings-btn').click(); true;`);
     await new Promise((r) => setTimeout(r, 200));

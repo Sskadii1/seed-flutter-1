@@ -32,9 +32,9 @@ const DEFAULT_ZERO_METRICS: TalkAudioRealtimeMetrics = {
 };
 
 const STATE_LABELS: Record<TalkOrbVisualState, string> = {
-  idle: 'Sẵn sàng trò chuyện',
+  idle: 'Sẵn sàng',
   disconnected: 'Chưa kết nối',
-  connecting: 'Đang kết nối Gemini Live...',
+  connecting: 'Kết nối',
   listening: 'Đang lắng nghe',
   speaking: 'Gia sư đang nói',
   simultaneous: 'Nghe & nói song song',

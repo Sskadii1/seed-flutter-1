@@ -1,5 +1,5 @@
 export const MAX_BODY_BYTES = 2 * 1024 * 1024;
-export const UPSTREAM_TIMEOUT_MS = 16_000;
+export const UPSTREAM_TIMEOUT_MS = 24_000;
 
 /** Strict allowlist of official upstream hosts (SSRF protection — rejects arbitrary URLs). */
 export const ALLOWED_UPSTREAM_HOSTS = new Set([
@@ -75,7 +75,7 @@ export function resolveVisionUpstreams(env = process.env) {
         (env.DEEPSEEK_VISION_MODEL ?? env.DEEPSEEK_MODEL ?? 'deepseek-flash').trim() ||
         'deepseek-flash',
       apiKey: deepseekKey,
-      supportsThinkingDisable: true,
+      supportsThinkingDisable: false,
     });
   }
   if (geminiKey) {

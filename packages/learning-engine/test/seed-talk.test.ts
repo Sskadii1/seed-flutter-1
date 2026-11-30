@@ -708,9 +708,13 @@ test('TALK-7 V3 Gateway forbids silent DeepSeek downgrade, maps Gemini preflight
     // Ephemeral token constraints target models/gemini-3.8-live with AUDIO modality
     const sess = await reqRaw(gemPort, 'POST', '/api/talk/session', { provider: 'gemini_live' });
     assert.equal(sess.status, 200);
-    assert.equal(
-      (capturedAuthTokenPayload as { liveConnectConstraints?: { model?: string } } | null)?.liveConnectConstraints?.model,
-      'models/gemini-3.8-live'
+    assert.deepEqual(
+      (capturedAuthTokenPayload as { bidiGenerateContentSetup?: unknown } | null)?.bidiGenerateContentSetup,
+      {
+        model: 'models/gemini-3.8-live',
+        generationConfig: { responseModalities: ['AUDIO'] },
+        sessionResumption: {},
+      }
     );
 
     // Voice preview wraps PCM as RIFF/WAVE and caches second call

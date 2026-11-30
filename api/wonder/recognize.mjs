@@ -207,7 +207,7 @@ export async function POST(req) {
       (upstream) => ({
         model: upstream.model,
         temperature: 0.1,
-        max_tokens: 900,
+        max_tokens: 4096,
         messages: [
           {
             role: 'user',

@@ -163,7 +163,7 @@ export function createGatewayServer(options = {}) {
           talkEnv.deepseekModel || 'deepseek-flash',
         endpoint: options.deepseekEndpoint ?? talkEnv.deepseekChatEndpoint,
         apiKey: deepseekKey,
-        supportsThinkingDisable: true,
+        supportsThinkingDisable: !vision,
       });
     }
     if (geminiKey) {
@@ -298,7 +298,7 @@ export function createGatewayServer(options = {}) {
           let payload = {
             model: up.model,
             temperature: 0.1,
-            max_tokens: 800,
+            max_tokens: 4096,
             ...(up.supportsThinkingDisable ? { thinking: { type: 'disabled' } } : {}),
             messages: [
               {
@@ -441,7 +441,7 @@ export function createGatewayServer(options = {}) {
           body: JSON.stringify({
             model: upstream.model,
             temperature: 0.2,
-            ...(upstream.supportsThinkingDisable ? { thinking: { type: 'disabled' } } : {}),
+            ...(upstream.providerKey === 'deepseek' ? { thinking: { type: 'disabled' } } : {}),
             messages: [
               { role: 'system', content: systemInstruction },
               {

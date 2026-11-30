@@ -95,7 +95,7 @@ async function callVisionUpstream(upstream, imageDataUrl) {
   let bodyObj = {
     model: upstream.model,
     temperature: 0.1,
-    max_tokens: 700,
+    max_tokens: 4096,
     ...(upstream.supportsThinkingDisable ? { thinking: { type: 'disabled' } } : {}),
     messages: [
       {
@@ -178,7 +178,7 @@ async function main() {
         'deepseek-flash',
       endpoint: 'https://api.deepseek.com/chat/completions',
       apiKey: deepseekKey,
-      supportsThinkingDisable: true,
+      supportsThinkingDisable: false,
     });
   }
   if (geminiKey) {

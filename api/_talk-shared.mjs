@@ -522,12 +522,12 @@ export async function handleTalkSessionSetup(body, envConfig, fetchImpl = global
         uses: 1,
         expireTime,
         newSessionExpireTime,
-        liveConnectConstraints: {
+        bidiGenerateContentSetup: {
           model: `models/${envConfig.geminiLiveModel}`,
-          config: {
-            sessionResumption: {},
+          generationConfig: {
             responseModalities: ['AUDIO'],
           },
+          sessionResumption: {},
         },
       }),
     });

@@ -13,6 +13,7 @@ import type {
   TalkCorrectionIntensity,
   TalkLearningEvent,
   TalkLearningMemory,
+  TalkPreflightStatus,
   TalkPronunciationResult,
   TalkProviderHealth,
   TalkProviderId,
@@ -83,6 +84,21 @@ function formatCallDuration(startedAt: number | null, nowMs: number): string {
   const mm = String(Math.floor(totalSec / 60)).padStart(2, '0');
   const ss = String(totalSec % 60).padStart(2, '0');
   return `${mm}:${ss}`;
+}
+
+function connectionCheckMessage(status: TalkPreflightStatus): string {
+  switch (status) {
+    case 'MODEL_AVAILABLE':
+      return 'Sẵn sàng';
+    case 'AUTHENTICATION_FAILED':
+      return 'Khóa API không hợp lệ.';
+    case 'MODEL_ACCESS_BLOCKED':
+      return 'Tài khoản chưa có quyền dùng dịch vụ thoại.';
+    case 'QUOTA_EXHAUSTED':
+      return 'Dịch vụ thoại đã hết hạn mức.';
+    default:
+      return 'Chưa xác minh được kết nối thoại.';
+  }
 }
 
 export function SeedTalkScreen({
@@ -193,7 +209,7 @@ export function SeedTalkScreen({
     setStatusNotice(null);
     const pf = await fetchTalkPreflight({ gatewayUrl, gatewayToken });
     dispatch({ type: 'SET_PREFLIGHT', status: pf.preflightStatus });
-    setGeminiSetupMessage(`${pf.preflightStatus}: ${pf.message}`);
+    setGeminiSetupMessage(connectionCheckMessage(pf.preflightStatus));
     await refreshHealth();
   };
 
@@ -276,7 +292,7 @@ export function SeedTalkScreen({
         activePersona.geminiVoiceName
       );
       if (!res.ok) {
-        setStatusNotice(res.message);
+        setStatusNotice('Không tải được giọng mẫu. Vui lòng thử lại.');
         return;
       }
       const AudioCtx =
@@ -322,7 +338,7 @@ export function SeedTalkScreen({
   const handleSaveLocalGeminiKey = async () => {
     const trimmed = geminiKeyInput.trim();
     if (!trimmed) {
-      setGeminiSetupMessage('Vui lòng nhập GEMINI_API_KEY trước khi xác minh.');
+      setGeminiSetupMessage('Vui lòng nhập khóa API thoại trước khi xác minh.');
       return;
     }
     setGeminiSetupBusy(true);
@@ -332,7 +348,7 @@ export function SeedTalkScreen({
       // Clear key from React state immediately (never persists in browser storage)
       setGeminiKeyInput('');
       dispatch({ type: 'SET_PREFLIGHT', status: result.preflightStatus });
-      setGeminiSetupMessage(`${result.preflightStatus}: ${result.message}`);
+      setGeminiSetupMessage(result.ok ? 'Sẵn sàng' : connectionCheckMessage(result.preflightStatus));
       if (result.health) {
         setHealth(result.health);
         setHealthChecked(true);
@@ -469,8 +485,7 @@ export function SeedTalkScreen({
       });
       dispatch({
         type: 'SET_ERROR',
-        message:
-          'LIVE_VOICE_VALIDATION_BLOCKED: Micro cục bộ đã hoạt động thật, nhưng Gemini 3.8 Live chưa có GEMINI_API_KEY phía server. Hệ thống KHÔNG tự hạ cấp xuống chế độ ghi âm từng câu.',
+        message: 'Micro đã bật. Cuộc gọi cần được cấu hình trước khi kết nối.',
         connection: 'blocked',
       });
       return;
@@ -547,21 +562,21 @@ export function SeedTalkScreen({
             });
             dispatch({
               type: 'SET_ERROR',
-              message,
+              message: blocked ? 'Chưa kết nối được cuộc gọi.' : 'Mất kết nối. Vui lòng gọi lại.',
               connection: blocked ? 'blocked' : 'error',
             });
           },
         },
       });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Không thể kết nối Gemini 3.8 Live.';
+      const msg = err instanceof Error ? err.message : 'Không thể kết nối cuộc gọi.';
       dispatch({
         type: 'PATCH_DIAGNOSTICS',
         patch: { lastProviderError: msg },
       });
       dispatch({
         type: 'SET_ERROR',
-        message: msg,
+        message: 'Không thể kết nối cuộc gọi. Vui lòng thử lại.',
         connection: msg.includes('LIVE_VOICE_VALIDATION_BLOCKED') ? 'blocked' : 'error',
       });
       dispatch({ type: 'SET_CHANNELS', patch: { lifecycle: 'active' } });
@@ -683,28 +698,14 @@ export function SeedTalkScreen({
     session.backendReasoning,
   ]);
 
-  const connectionLabel = useMemo(() => {
-    if (session.connection === 'connected') {
-      if (session.transport === 'cascaded_turn_based_fallback') {
-        return 'Legacy Turn-Based (DeepSeek)';
-      }
-      return `Gemini 3.8 Live · ${activePersona.displayName}`;
-    }
-    if (session.connection === 'connecting') return 'Đang kết nối...';
-    if (session.connection === 'reconnecting') return `Đang kết nối lại (${session.reconnectCount}/3)...`;
-    if (session.connection === 'blocked') return 'Micro cục bộ (thiếu GEMINI_API_KEY)';
+  const connectionLabel = (() => {
+    if (session.connection === 'connected') return 'Đã kết nối';
+    if (session.connection === 'connecting' || session.connection === 'reconnecting') return 'Kết nối';
+    if (session.connection === 'blocked') return 'Chưa kết nối';
     if (session.connection === 'error') return 'Lỗi kết nối';
-    if (health?.providers.geminiLive) return 'Gemini 3.8 Live sẵn sàng';
-    if (healthChecked && !health?.providers.geminiLive) return 'Cần GEMINI_API_KEY';
-    return 'SEED Talk';
-  }, [
-    session.connection,
-    session.transport,
-    session.reconnectCount,
-    activePersona.displayName,
-    health,
-    healthChecked,
-  ]);
+    if (health?.providers.geminiLive) return 'Sẵn sàng';
+    return healthChecked ? 'Chưa sẵn sàng' : 'Kết nối';
+  })();
 
   const percentiles = computeLatencyPercentiles(session.latency.endOfTurnSamplesMs);
   const liveAudioDiag = audioEngineRef.current?.getDiagnostics();
@@ -795,13 +796,7 @@ export function SeedTalkScreen({
             size={isCompact ? 188 : 228}
             accentHex={activePersona.accentHex}
             glowHex={activePersona.glowHex}
-            customLabelVi={
-              previewPlaying
-                ? `Đang nghe thử giọng ${activePersona.displayName} (${activePersona.geminiVoiceName})`
-                : !isCallActive
-                  ? `${activePersona.displayName} · ${activePersona.taglineVi}`
-                  : undefined
-            }
+            showLabel={isCallActive}
           />
 
           {/* Pre-Call Voice Selection & Primary Call CTA */}
@@ -818,14 +813,36 @@ export function SeedTalkScreen({
                   <Text style={styles.voiceArrowText}>‹</Text>
                 </Pressable>
 
-                <View style={styles.voiceInfoBox}>
-                  <Text nativeID="seed-talk-voice-name" style={styles.voiceName}>
-                    {activePersona.displayName}
-                  </Text>
-                  <Text style={styles.voiceMeta}>
-                    Gemini Live · {activePersona.geminiVoiceName}
-                  </Text>
-                  <Text style={styles.voiceDesc}>{activePersona.descriptionVi}</Text>
+                <View
+                  style={styles.voiceDotsRow}
+                  accessibilityRole="radiogroup"
+                  accessibilityLabel="Chọn giọng"
+                >
+                  {VOICE_ORDER.map((id) => {
+                    const persona = TALK_VOICE_PERSONAS[id];
+                    const active = id === activePersona.id;
+                    return (
+                      <Pressable
+                        key={id}
+                        nativeID={`seed-talk-voice-${id}`}
+                        accessibilityRole="radio"
+                        accessibilityLabel={persona.displayName}
+                        accessibilityState={{ checked: active }}
+                        aria-checked={active}
+                        style={styles.voiceDotBtn}
+                        onPress={() => {
+                          stopVoicePreview();
+                          setStatusNotice(null);
+                          dispatch({ type: 'UPDATE_PREFERENCES', patch: { voicePersona: id } });
+                        }}
+                      >
+                        <View style={[
+                          styles.voiceDot,
+                          active && { width: 22, backgroundColor: persona.accentHex },
+                        ]} />
+                      </Pressable>
+                    );
+                  })}
                 </View>
 
                 <Pressable
@@ -836,27 +853,6 @@ export function SeedTalkScreen({
                 >
                   <Text style={styles.voiceArrowText}>›</Text>
                 </Pressable>
-              </View>
-
-              {/* Persona Indicator Dots */}
-              <View style={styles.voiceDotsRow}>
-                {VOICE_ORDER.map((id) => {
-                  const p = TALK_VOICE_PERSONAS[id];
-                  const active = id === activePersona.id;
-                  return (
-                    <Pressable
-                      key={id}
-                      onPress={() => {
-                        stopVoicePreview();
-                        dispatch({ type: 'UPDATE_PREFERENCES', patch: { voicePersona: id } });
-                      }}
-                      style={[
-                        styles.voiceDot,
-                        active && { width: 22, backgroundColor: p.accentHex },
-                      ]}
-                    />
-                  );
-                })}
               </View>
 
               {/* Preview & Start Call Actions */}
@@ -920,22 +916,14 @@ export function SeedTalkScreen({
           )}
         </View>
 
-        {/* Honest Gate + One-Time Secure Local Gemini 3.8 Live Setup (Pre-Call when unconfigured) */}
+        {/* One-time local voice setup when the service is unconfigured */}
         {!isCallActive && geminiUnconfigured && (
           <View nativeID="seed-talk-provider-gate" style={styles.gateCard}>
-            <View style={styles.gateHeaderRow}>
-              <Text style={styles.gateBadge}>GEMINI_3_8_LIVE_UNCONFIGURED</Text>
-              <Text style={styles.gateModelTag}>
-                Model: {health?.geminiLiveModel || 'gemini-3.8-live'}
-              </Text>
-            </View>
-            <Text style={styles.gateTitle}>
-              Cần GEMINI_API_KEY phía server để bật giọng nói native full-duplex
-            </Text>
+            <Text style={styles.gateTitle}>Cần cấu hình kết nối</Text>
             <Text style={styles.gateBody}>
-              {health?.providers.deepseek
-                ? 'DeepSeek Flash đã sẵn sàng cho phân tích ngữ pháp nền, nhưng SEED Talk V3 KHÔNG tự hạ cấp sang chế độ ghi âm từng câu. Nhập GEMINI_API_KEY một lần bên dưới (được xác minh live và lưu vào .env.local bị gitignore phía gateway, tuyệt đối không lưu trong trình duyệt).'
-                : 'Gateway cục bộ chưa có GEMINI_API_KEY. Nhập khóa một lần bên dưới hoặc chạy scripts/setup-seed-talk-local.ps1 để kích hoạt Gemini 3.8 Live.'}
+              {health
+                ? 'Nhập khóa API thoại để bật cuộc gọi trực tiếp.'
+                : 'Kiểm tra địa chỉ gateway trong Cài đặt.'}
             </Text>
 
             {health && (
@@ -947,7 +935,7 @@ export function SeedTalkScreen({
                   secureTextEntry
                   autoCapitalize="none"
                   autoCorrect={false}
-                  placeholder="Dán GEMINI_API_KEY (chỉ gửi 1 lần tới 127.0.0.1:8787)"
+                  placeholder="Nhập khóa API thoại"
                   style={styles.input}
                 />
                 <Pressable
@@ -991,7 +979,7 @@ export function SeedTalkScreen({
                     {session.legacyFallbackOptIn && <Text style={styles.checkboxMark}>✓</Text>}
                   </View>
                   <Text style={styles.legacyToggleText}>
-                    Tạm dùng chế độ Legacy Turn-Based (DeepSeek Flash) — không phải full-duplex
+                    Tạm dùng chế độ nói theo lượt
                   </Text>
                 </Pressable>
               </View>
@@ -1276,9 +1264,6 @@ export function SeedTalkScreen({
               {showDiagnostics && (
                 <View nativeID="seed-talk-diagnostics-panel" style={styles.diagGrid}>
                   <Text style={styles.diagLine}>
-                    provider: {mergedDiag.activeProvider} | model: {mergedDiag.actualModelId} ({mergedDiag.apiVersion})
-                  </Text>
-                  <Text style={styles.diagLine}>
                     transport: {mergedDiag.transportType} | preflight: {session.preflightStatus}
                   </Text>
                   <Text style={styles.diagLine}>
@@ -1299,7 +1284,7 @@ export function SeedTalkScreen({
                   </Text>
                   <Text style={styles.diagLine}>
                     transcripts(in/out): {String(mergedDiag.inputTranscriptionSeen)}/
-                    {String(mergedDiag.outputTranscriptionSeen)} | deepSeekTasks: {mergedDiag.deepSeekTaskCount}
+                    {String(mergedDiag.outputTranscriptionSeen)} | backend tasks: {mergedDiag.deepSeekTaskCount}
                   </Text>
                   {mergedDiag.usageMetadata && (
                     <Text style={styles.diagLine}>
@@ -1309,7 +1294,7 @@ export function SeedTalkScreen({
                     </Text>
                   )}
                   <Text style={styles.diagLine}>
-                    lastProviderError: {mergedDiag.lastProviderError ?? 'none'}
+                    Lỗi gần nhất: {mergedDiag.lastProviderError ? 'Có lỗi kết nối' : 'Không có'}
                   </Text>
                 </View>
               )}
@@ -1583,10 +1568,8 @@ const styles = StyleSheet.create({
   voiceSelectorRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
-    width: '100%',
-    gap: 12,
-    paddingHorizontal: 6,
+    justifyContent: 'center',
+    gap: 16,
   },
   voiceArrowBtn: {
     width: 40,
@@ -1604,32 +1587,15 @@ const styles = StyleSheet.create({
     color: '#4A3D34',
     lineHeight: 24,
   },
-  voiceInfoBox: {
-    flex: 1,
-    alignItems: 'center',
-    gap: 3,
-  },
-  voiceName: {
-    fontSize: 22,
-    fontWeight: '700',
-    color: '#2A211B',
-  },
-  voiceMeta: {
-    fontSize: 12,
-    fontWeight: '600',
-    color: '#766658',
-  },
-  voiceDesc: {
-    fontSize: 13.5,
-    lineHeight: 19,
-    color: '#5B4D42',
-    textAlign: 'center',
-    marginTop: 2,
-  },
   voiceDotsRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 7,
+  },
+  voiceDotBtn: {
+    width: 30,
+    height: 40,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   voiceDot: {
     width: 8,
@@ -1723,27 +1689,6 @@ const styles = StyleSheet.create({
     backgroundColor: '#FDF6EA',
     padding: 16,
     gap: 10,
-  },
-  gateHeaderRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    flexWrap: 'wrap',
-    gap: 6,
-  },
-  gateBadge: {
-    fontSize: 11,
-    fontWeight: '700',
-    color: '#8D5216',
-    backgroundColor: '#F6E2C1',
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: 6,
-  },
-  gateModelTag: {
-    fontSize: 11.5,
-    fontWeight: '600',
-    color: '#6E5A48',
   },
   gateTitle: {
     fontSize: 14.5,

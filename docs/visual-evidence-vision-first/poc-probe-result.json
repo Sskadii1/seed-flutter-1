@@ -1,34 +1,30 @@
 {
   "status": "LIVE_VISION_VALIDATION_PASS",
-  "timestamp": "2026-11-27T10:04:28.207Z",
+  "timestamp": "2026-11-30T01:57:06.475Z",
   "providersAvailable": [
-    "deepseek-vision-gateway:deepseek-flash"
+    "deepseek-vision-gateway:deepseek-flash",
+    "gemini-gateway:gemini-2.5-flash"
   ],
   "results": [
     {
       "id": "real_ko_hakgyoeseo_97pct",
       "file": "media_1795766655797_ecc3745f.png",
-      "provider": "deepseek-vision-gateway",
-      "model": "deepseek-flash",
+      "provider": "gemini-gateway",
+      "model": "gemini-2.5-flash",
       "ok": true,
       "httpStatus": 200,
-      "latencyMs": 750,
-      "recognizedText": "학교에서",
-      "rawTranscription": "학교에서",
-      "contentType": "word",
+      "latencyMs": 6644,
+      "recognizedText": "학교에 → 학교에서\n학교에서",
+      "rawTranscription": "학교에 → 학교에서\n학교에서",
+      "contentType": "mixed_content",
       "completenessStatus": "complete",
       "confidence": 0.98,
       "postHocGroundTruth": "학교에서",
-      "charErrorRate": 0,
+      "charErrorRate": 2,
       "usage": {
-        "prompt_tokens": 751,
-        "completion_tokens": 148,
-        "total_tokens": 899,
-        "prompt_tokens_details": {
-          "cached_tokens": 0
-        },
-        "prompt_cache_hit_tokens": 0,
-        "prompt_cache_miss_tokens": 751
+        "completion_tokens": 242,
+        "prompt_tokens": 597,
+        "total_tokens": 1554
       }
     },
     {
@@ -38,49 +34,47 @@
       "model": "deepseek-flash",
       "ok": true,
       "httpStatus": 200,
-      "latencyMs": 455,
-      "recognizedText": "아",
-      "rawTranscription": "아",
+      "latencyMs": 862,
+      "recognizedText": "아 아",
+      "rawTranscription": "아 아",
       "contentType": "hangul_syllable",
       "completenessStatus": "complete",
       "confidence": 0.95,
       "postHocGroundTruth": "아 어",
       "charErrorRate": 0.5,
       "usage": {
-        "prompt_tokens": 725,
-        "completion_tokens": 171,
-        "total_tokens": 896,
+        "prompt_tokens": 751,
+        "completion_tokens": 2195,
+        "total_tokens": 2946,
         "prompt_tokens_details": {
-          "cached_tokens": 128
+          "cached_tokens": 256
         },
-        "prompt_cache_hit_tokens": 128,
-        "prompt_cache_miss_tokens": 597
+        "completion_tokens_details": {
+          "reasoning_tokens": 2038
+        },
+        "prompt_cache_hit_tokens": 256,
+        "prompt_cache_miss_tokens": 495
       }
     },
     {
       "id": "real_ko_sa_a_34pct",
       "file": "media_1795752084137_d252e6fe.png",
-      "provider": "deepseek-vision-gateway",
-      "model": "deepseek-flash",
+      "provider": "gemini-gateway",
+      "model": "gemini-2.5-flash",
       "ok": true,
       "httpStatus": 200,
-      "latencyMs": 545,
-      "recognizedText": "아 어",
-      "rawTranscription": "아 어",
-      "contentType": "word",
+      "latencyMs": 5757,
+      "recognizedText": "사 아",
+      "rawTranscription": "사 아",
+      "contentType": "hangul_syllable",
       "completenessStatus": "complete",
-      "confidence": 0.95,
+      "confidence": 0.98,
       "postHocGroundTruth": "사 아",
-      "charErrorRate": 1,
+      "charErrorRate": 0,
       "usage": {
-        "prompt_tokens": 751,
-        "completion_tokens": 171,
-        "total_tokens": 922,
-        "prompt_tokens_details": {
-          "cached_tokens": 128
-        },
-        "prompt_cache_hit_tokens": 128,
-        "prompt_cache_miss_tokens": 623
+        "completion_tokens": 199,
+        "prompt_tokens": 597,
+        "total_tokens": 1569
       }
     },
     {
@@ -90,23 +84,26 @@
       "model": "deepseek-flash",
       "ok": true,
       "httpStatus": 200,
-      "latencyMs": 451,
+      "latencyMs": 610,
       "recognizedText": "아",
       "rawTranscription": "아",
       "contentType": "hangul_syllable",
       "completenessStatus": "complete",
-      "confidence": 0.98,
+      "confidence": 0.97,
       "postHocGroundTruth": "아",
       "charErrorRate": 0,
       "usage": {
-        "prompt_tokens": 712,
-        "completion_tokens": 149,
-        "total_tokens": 861,
+        "prompt_tokens": 738,
+        "completion_tokens": 1042,
+        "total_tokens": 1780,
         "prompt_tokens_details": {
-          "cached_tokens": 128
+          "cached_tokens": 256
         },
-        "prompt_cache_hit_tokens": 128,
-        "prompt_cache_miss_tokens": 584
+        "completion_tokens_details": {
+          "reasoning_tokens": 908
+        },
+        "prompt_cache_hit_tokens": 256,
+        "prompt_cache_miss_tokens": 482
       }
     }
   ]

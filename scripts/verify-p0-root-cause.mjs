@@ -303,7 +303,7 @@ async function main() {
     await evalJs(cdp, `window.__WONDER_BOARD_TEST__.runAnalysisNow();`);
     let repro3State = null;
     let repro3Texts = [];
-    for (let w = 0; w < 40; w++) {
+    for (let w = 0; w < 60; w++) {
       await new Promise((r) => setTimeout(r, 200));
       repro3State = await evalJs(cdp, `window.__WONDER_BOARD_TEST__.getState()`);
       repro3Texts = repro3State.board.regions.map((r) => r.recognizedText);
