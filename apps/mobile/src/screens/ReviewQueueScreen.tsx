@@ -1,8 +1,8 @@
 import React from 'react';
 import { ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import {
-  buildAdaptiveAiSession,
-  getAllExercises,
+  buildDueReviewQueue,
+  selectAdaptivePractice,
   MS_PER_DAY,
   nextInterval,
   retrievability,
@@ -28,43 +28,38 @@ export function ReviewQueueScreen({ state, onStartSession }: ReviewQueueScreenPr
     })
     .sort((a, b) => a.r - b.r);
 
-  const dueCards = cards.filter((c) => c.r < 0.9 || c.card.dueAt <= now);
+  const due = buildDueReviewQueue(state.cards, now);
+  const listening = selectAdaptivePractice({ cards: state.cards, profile: state.aiProfile,
+    completedLessonIds: state.completedLessonIds, now, intent: 'listening' });
 
   const startHvptContrastDrill = () => {
-    const all = getAllExercises();
-    const drills = all.filter(
-      (ex) =>
-        ex.type === 'hvpt_minimal_pair' ||
-        ex.type === 'particle_contrast' ||
-        ex.type === 'context_cloze'
-    );
+    if (!listening.selections.length) return;
     onStartSession({
       id: 'interleaved-drill',
       title: 'Luyện đối chiếu',
-      subtitle: 'Phân biệt âm và trợ từ dễ nhầm',
+      subtitle: 'Phân biệt các âm đã học',
       explicitRules: [],
       vocabPreview: [],
-      exercises: drills,
+      exercises: listening.selections.map(({ task }) => task.exercise),
+      reviewCardKeys: Object.fromEntries(listening.selections.flatMap(({ task, reviewCardKey }) =>
+        reviewCardKey ? [[task.exercise.id, reviewCardKey]] : [])),
+      rankerDecision: { policyVersion: listening.policyVersion, intent: listening.intent,
+        eligibleIds: listening.eligibleIds, occurredAt: now,
+        selections: listening.selections.map(({ task, reason }) => ({ taskId: task.exercise.id, reason })) },
+      eligibleRemedialIds: listening.eligibleIds,
     });
   };
 
   const startDueReview = () => {
-    const all = getAllExercises();
-    const dueIds = new Set(dueCards.map((d) => d.card.itemId));
-    const matched = all.filter((ex) =>
-      ex.targetVocabIds?.some((id) => dueIds.has(id))
-    );
-    const exercises =
-      matched.length > 0
-        ? matched
-        : buildAdaptiveAiSession(Object.values(state.cards), state.aiProfile, now, 5);
+    if (due.queue.length === 0) return;
     onStartSession({
       id: 'fsrs-due-review',
       title: 'Ôn tập đến hạn',
-      subtitle: 'Các từ sắp đến lúc quên',
+      subtitle: 'Các mục có bài ôn phù hợp',
       explicitRules: [],
       vocabPreview: [],
-      exercises,
+      exercises: due.queue.map(({ task }) => task.exercise),
+      reviewCardKeys: Object.fromEntries(due.queue.map(({ task, cardKey }) => [task.exercise.id, cardKey])),
     });
   };
 
@@ -76,24 +71,29 @@ export function ReviewQueueScreen({ state, onStartSession }: ReviewQueueScreenPr
           <View style={{ flex: 1, gap: 2 }}>
             <Text style={styles.title}>Ôn tập</Text>
             <Text style={styles.subtitle}>
-              {dueCards.length > 0
-                ? `${dueCards.length} từ đến hạn ôn hôm nay`
-                : 'Chọn một chế độ luyện tập bên dưới'}
+              {due.dueCount ? `${due.dueCount} mục đến hạn · ${due.queue.length} trong phiên này` : 'Chưa có mục đến hạn'}
             </Text>
           </View>
         </View>
         <View style={styles.btnRow}>
-          <TactileButton
-            label={dueCards.length > 0 ? `Ôn ${dueCards.length} từ` : 'Ôn nhanh (5 câu)'}
+          {due.queue.length > 0 && <TactileButton
+            label={`Ôn ${due.queue.length} mục`}
             variant="caramel"
             onPress={startDueReview}
-          />
-          <TactileButton
-            label="Luyện nghe & Trợ từ"
+          />}
+          {listening.selections.length > 0 && <TactileButton
+            label="Luyện nghe đối chiếu"
             variant="sand"
             onPress={startHvptContrastDrill}
-          />
+          />}
         </View>
+        {due.deferredCount > 0 && <Text style={styles.subtitle}>{due.deferredCount} mục chờ phiên tiếp theo</Text>}
+        {due.pending.map(({ cardKey, reason }) => (
+          <Text key={cardKey} style={styles.subtitle}>
+            {state.cards[cardKey].label} · {reason === 'shared-task'
+              ? 'Trùng bài ôn trong phiên này' : 'Chờ ghép bài phù hợp với kỹ năng'}
+          </Text>
+        ))}
       </View>
 
       {cards.length === 0 ? (
@@ -107,7 +107,7 @@ export function ReviewQueueScreen({ state, onStartSession }: ReviewQueueScreenPr
         <View style={styles.list}>
           {cards.map(({ card, r, nextDays }) => {
             const pct = Math.round(r * 100);
-            const isDue = r < 0.9 || card.dueAt <= now;
+            const isDue = card.dueAt <= now;
             return (
               <View key={card.itemId} style={styles.cardRow}>
                 <View style={styles.stagePill}>

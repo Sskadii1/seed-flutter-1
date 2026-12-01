@@ -173,7 +173,7 @@ export const TalkEvidenceGatesSchema = z.object({
   }),
   linguisticReliability: z.object({
     passed: z.boolean(),
-    confidence: z.number().min(0).max(1),
+    confidence: z.number().min(0).max(1).nullable(),
     reason: z.string(),
   }),
   acousticReliability: z.object({
@@ -264,6 +264,8 @@ export const TalkLearningEventSchema = z.object({
   idempotencyKey: z.string().min(1),
   sessionId: z.string().min(1),
   sourceUtteranceId: z.string().min(1),
+  sourceRevision: z.number().int().nonnegative().optional(),
+  finality: z.enum(['final', 'interim', 'unknown']).optional(),
   kind: z.enum(TALK_LEARNING_EVENT_KINDS),
   conceptId: z.string().min(1),
   kcId: z

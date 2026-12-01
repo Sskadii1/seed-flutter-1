@@ -29,7 +29,6 @@ import {
   createInitialTalkSessionState,
   parseVoicePreferenceCommands,
   reduceTalkSessionState,
-  updateTalkLearningMemory,
 } from '@seed/learning-engine';
 import type { SeedLearningState } from '../store/learningStore';
 import { TalkVoiceOrb, type TalkOrbVisualState } from '../components/TalkVoiceOrb';
@@ -360,7 +359,7 @@ export function SeedTalkScreen({
     }
   };
 
-  const handleUserUtterance = (utteranceText: string, confidence: number | null) => {
+  const handleUserUtterance = (utteranceText: string, confidence: number | null, turnId: string, revision: number) => {
     const cmd = parseVoicePreferenceCommands(utteranceText);
     if (Object.keys(cmd.patch).length > 0) {
       dispatch({ type: 'UPDATE_PREFERENCES', patch: cmd.patch });
@@ -381,10 +380,13 @@ export function SeedTalkScreen({
       session: sessionRef.current,
       transcript: utteranceText,
       recognitionConfidence: confidence,
+      utteranceId: turnId,
       memory: memoryRef.current,
     });
 
-    const arb = arbitratePedagogicalActions(analysis.actions, sessionRef.current);
+    const localActions = analysis.actions.filter((action) =>
+      confidence !== null || !['EXPLAIN_GRAMMAR', 'RECAST'].includes(action.type));
+    const arb = arbitratePedagogicalActions(localActions, sessionRef.current);
     const nextCorrection =
       arb.deliverNow.find(
         (a) =>
@@ -407,18 +409,9 @@ export function SeedTalkScreen({
     }
 
     if (analysis.events.length > 0) {
-      const confirmed = analysis.events.filter((e) => e.confirmed);
-      if (confirmed.length > 0) {
-        onRecordTalkEvents(confirmed);
-        const updatedMem = updateTalkLearningMemory(
-          memoryRef.current,
-          confirmed,
-          sessionRef.current.activeTopic
-        );
-        memoryRef.current = updatedMem;
-        setMemory(updatedMem);
-        saveTalkLearningMemory(updatedMem);
-      }
+      onRecordTalkEvents(analysis.events.map((event) => ({
+        ...event, sourceUtteranceId: turnId, sourceRevision: revision, finality: 'final',
+      })));
     }
 
     if (cmd.requestedWonderBoard) {
@@ -523,11 +516,16 @@ export function SeedTalkScreen({
             dispatch({ type: 'RECORD_RECONNECT' });
           },
           onSubtitle: (entry) => {
+            if (entry.speaker === 'learner' && entry.isPartial) {
+              dispatch({ type: 'APPLY_PEDAGOGY', activeCorrection: null });
+            }
             dispatch({ type: 'APPEND_SUBTITLE', entry });
           },
-          onUserTurnTranscript: (text, conf) => {
-            dispatch({ type: 'USER_TURN_STARTED' });
-            handleUserUtterance(text, conf);
+          onUserTurnTranscript: (text, conf, turnId, revision) => {
+            const action = { type: 'USER_TURN_STARTED', utteranceId: turnId } as const;
+            sessionRef.current = reduceTalkSessionState(sessionRef.current, action);
+            dispatch(action);
+            handleUserUtterance(text, conf, turnId, revision);
           },
           onAiAudioStarted: (responseId) => {
             dispatch({ type: 'AI_AUDIO_STARTED', responseId });
@@ -544,12 +542,10 @@ export function SeedTalkScreen({
             });
           },
           onPedagogyResult: (actions, events, backendMs, tokensUsed) => {
-            const arb = arbitratePedagogicalActions(actions, sessionRef.current);
-            const activeCorrection = arb.deliverNow[0] ?? null;
+            const activeCorrection = actions[0] ?? null;
             dispatch({
               type: 'APPLY_PEDAGOGY',
               activeCorrection,
-              deferred: arb.deferred,
               events,
               backendMs,
               tokensUsed,
@@ -640,7 +636,7 @@ export function SeedTalkScreen({
     setStatusNotice(null);
     const res = await requestTalkPronunciationAssessment(
       { gatewayUrl, gatewayToken },
-      new Uint8Array(0),
+      null,
       session.activeCorrection?.exampleKo || '안녕하세요'
     );
     setPronunciationResult(res);
@@ -1223,7 +1219,7 @@ export function SeedTalkScreen({
                   : 'ACOUSTIC_EVIDENCE_UNAVAILABLE (không tự bịa điểm phát âm từ text)'}
               </Text>
               <Pressable style={styles.secondaryBtn} onPress={() => void handleRequestPronunciationCheck()}>
-                <Text style={styles.secondaryBtnText}>Kiểm tra Azure Pronunciation</Text>
+                <Text style={styles.secondaryBtnText}>Kiểm tra khả năng đánh giá phát âm</Text>
               </Pressable>
               {pronunciationResult && (
                 <Text style={styles.subBoxText}>

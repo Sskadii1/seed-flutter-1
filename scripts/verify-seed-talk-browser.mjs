@@ -9,8 +9,8 @@ import { createGatewayServer } from '../services/ai-gateway/server.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
-const DIST_DIR = path.join(ROOT, 'apps', 'mobile', 'dist-web');
-const EVIDENCE_DIR = path.join(ROOT, 'docs', 'visual-evidence-talk');
+const DIST_DIR = process.env.SEED_TEST_WEB_DIST || path.join(ROOT, 'apps', 'mobile', 'dist-web');
+const EVIDENCE_DIR = process.env.SEED_TEST_EVIDENCE_DIR || path.join(ROOT, 'docs', 'visual-evidence-talk');
 const CHROME_PATH = 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe';
 
 const MIME = {
@@ -110,6 +110,8 @@ async function main() {
     openaiKey: '',
     geminiKey: '',
     deepseekKey: 'mock-deepseek-only-never-leak',
+    authToken: '',
+    fetchImpl: async () => new Response('{}', { status: 503 }),
   });
   await new Promise((resolve) => gwSrv.listen(0, '127.0.0.1', resolve));
   const gwPort = gwSrv.address().port;
@@ -173,6 +175,74 @@ async function main() {
       cdp,
       `localStorage.setItem('seed_talk_gateway_url_v1', 'http://127.0.0.1:${gwPort}'); true;`
     );
+
+    const demoIntegrity = await evalJs(cdp, `(async () => {
+      const press = (label) => {
+        const leaf = [...document.querySelectorAll('div,span')].find((el) =>
+          !el.children.length && (el.textContent || '').trim() === label);
+        if (!leaf) return false;
+        (leaf.closest('[tabindex="0"], [role="button"], button') || leaf.parentElement).click();
+        return true;
+      };
+      const key = 'seed_korean_learning_state_v1';
+      const before = JSON.stringify({ totalXp: 27, cards: {}, attempts: [], completedLessonIds: ['u0-l1'] });
+      localStorage.setItem(key, before);
+      const statsOpened = press('Thống kê');
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      const demoOpened = press('Mô phỏng 30 ngày');
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      const isolated = document.body.textContent.includes('Mô phỏng với dữ liệu mẫu');
+      return { statsOpened, demoOpened, isolated, preserved: localStorage.getItem(key) === before };
+    })()`);
+    assert.deepEqual(demoIntegrity, { statsOpened: true, demoOpened: true, isolated: true, preserved: true });
+    console.log('PHASE1_BROWSER_DEMO_ISOLATION', JSON.stringify(demoIntegrity));
+
+    const lessonIntegrity = await evalJs(cdp, `(async () => {
+      const pause = () => new Promise((resolve) => setTimeout(resolve, 180));
+      const press = (label) => {
+        const leaf = [...document.querySelectorAll('*')].find((el) =>
+          !el.children.length && (el.textContent || '').trim() === label);
+        if (!leaf) throw new Error('Missing control: ' + label);
+        (leaf.closest('[tabindex="0"], [role="button"], button') || leaf.parentElement).click();
+      };
+      const body = () => document.body.textContent;
+      press('Lộ trình');
+      await pause();
+      press('Hội thoại, Truyện ngắn & Tự giới thiệu');
+      await pause();
+      press('Bắt đầu luyện tập');
+      await pause();
+      const storyVisible = body().includes('Hội thoại') && body().includes('민준 씨는 회사원이에요.');
+      const questionVisibleBeforeInput = body().includes('Theo câu chuyện ngắn vừa nghe/đọc, nghề nghiệp');
+      press('Bắt đầu luyện tập');
+      await pause();
+      press('Nhân viên công ty (회사원)');
+      await pause();
+      press('Kiểm tra');
+      await pause();
+      press('Tiếp tục');
+      await pause();
+      const key = 'seed_korean_learning_state_v1';
+      const before = JSON.parse(localStorage.getItem(key));
+      press('Hoàn thành lượt luyện');
+      await pause();
+      const shadowingMessage = body().includes('Đã hoàn thành lượt luyện nhắc lại.');
+      press('Tiếp tục');
+      await pause();
+      const after = JSON.parse(localStorage.getItem(key));
+      const completion = Object.values(after.learningReceipts).find((receipt) => receipt.outcome === 'COMPLETION_ONLY');
+      press('Đóng');
+      await pause();
+      return {
+        storyVisible, questionVisibleBeforeInput, shadowingMessage,
+        unchangedModel: JSON.stringify(before.aiProfile) === JSON.stringify(after.aiProfile),
+        unchangedCards: JSON.stringify(before.cards) === JSON.stringify(after.cards),
+        completion: Boolean(completion?.projections.engagement && !completion?.projections.fsrs)
+      };
+    })()`);
+    assert.deepEqual(lessonIntegrity, { storyVisible: true, questionVisibleBeforeInput: false,
+      shadowingMessage: true, unchangedModel: true, unchangedCards: true, completion: true });
+    console.log('PHASE1_BROWSER_LESSON_INTEGRITY', JSON.stringify(lessonIntegrity));
 
     // Navigate to SEED Talk tab
     const clickedTalk = await evalJs(
@@ -364,7 +434,10 @@ async function main() {
     await new Promise((r) => staticSrv.close(r));
     await new Promise((r) => gwSrv.close(r));
     try {
-      fs.rmSync(tmpDir, { recursive: true, force: true });
+      if (path.dirname(path.resolve(tmpDir)) === path.resolve(os.tmpdir()) &&
+          path.basename(tmpDir).startsWith('seed-talk-chrome-')) {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+      }
     } catch {
       // Ignore Windows Crashpad lock during headless exit
     }

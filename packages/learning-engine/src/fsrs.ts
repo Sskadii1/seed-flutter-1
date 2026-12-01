@@ -6,6 +6,10 @@ import type {
 } from '@seed/schema';
 
 export const MS_PER_DAY = 24 * 60 * 60 * 1000;
+export const FSRS_PARAMETER_SET = 'fsrs-4.5-default-17';
+export const FSRS_SCHEDULER_POLICY = 'seed-fsrs-elapsed-time-v1';
+export const FSRS_MAX_INTERVAL_DAYS = 36_500;
+const STEP_MS = 10 * 60 * 1000;
 const DECAY_FACTOR = 19 / 81; // Guarantees R(S, S) === 0.9
 
 // FSRS-4.5 default parameter vector
@@ -29,7 +33,7 @@ export function retrievability(elapsedDays: number, stability: number): number {
 
 export function nextInterval(stability: number, targetRetention = 0.9): number {
   const raw = (stability / DECAY_FACTOR) * (Math.pow(targetRetention, -2) - 1);
-  return Math.max(1, Math.round(raw));
+  return clamp(Math.round(raw), 1, FSRS_MAX_INTERVAL_DAYS);
 }
 
 export function initFsrsCard(params: {
@@ -44,7 +48,7 @@ export function initFsrsCard(params: {
   const now = params.now ?? Date.now();
   const stability = W[params.grade - 1];
   const difficulty = clamp(W[4] - (params.grade - 3) * W[5], 1, 10);
-  const intervalDays = params.grade === 1 ? 0 : nextInterval(stability, 0.9);
+  const intervalMs = params.grade === 1 ? STEP_MS : nextInterval(stability) * MS_PER_DAY;
   const stage: MasteryStage = params.grade >= 3 ? 2 : 1;
 
   return {
@@ -59,7 +63,10 @@ export function initFsrsCard(params: {
     reps: 1,
     lapses: params.grade === 1 ? 1 : 0,
     lastReviewAt: now,
-    dueAt: now + intervalDays * MS_PER_DAY,
+    dueAt: now + intervalMs,
+    parameterSet: FSRS_PARAMETER_SET,
+    schedulerPolicyVersion: FSRS_SCHEDULER_POLICY,
+    reviewPhase: params.grade === 1 ? 'learning' : 'review',
     lastElapsedDays: 0,
   };
 }
@@ -69,11 +76,14 @@ export function reviewFsrsCard(
   grade: FsrsGrade,
   now = Date.now()
 ): FsrsCardState {
-  const elapsedDays = Math.max(0, (now - card.lastReviewAt) / MS_PER_DAY);
-  const r = retrievability(elapsedDays, card.stability);
+  if (now < card.lastReviewAt) return card;
+  const elapsedDays = (now - card.lastReviewAt) / MS_PER_DAY;
+  const stability = Number.isFinite(card.stability) && card.stability > 0 ? card.stability : W[0];
+  const previousDifficulty = Number.isFinite(card.difficulty) ? clamp(card.difficulty, 1, 10) : W[4];
+  const r = retrievability(elapsedDays, stability);
   const d0Good = clamp(W[4], 1, 10);
   const nextDifficulty = clamp(
-    W[7] * d0Good + (1 - W[7]) * (card.difficulty - W[6] * (grade - 3)),
+    W[7] * d0Good + (1 - W[7]) * (previousDifficulty - W[6] * (grade - 3)),
     1,
     10
   );
@@ -85,10 +95,10 @@ export function reviewFsrsCard(
   if (grade === 1) {
     const forgetStability =
       W[11] *
-      Math.pow(card.difficulty, -W[12]) *
-      (Math.pow(card.stability + 1, W[13]) - 1) *
+      Math.pow(previousDifficulty, -W[12]) *
+      (Math.pow(stability + 1, W[13]) - 1) *
       Math.exp(W[14] * (1 - r));
-    nextStability = Math.max(0.2, Math.min(card.stability, forgetStability));
+    nextStability = Math.min(stability, Math.max(Math.min(stability, 1e-6), forgetStability));
     nextStage = Math.max(1, card.stage - 1) as MasteryStage;
     lapses += 1;
   } else {
@@ -96,12 +106,12 @@ export function reviewFsrsCard(
     const easyBonus = grade === 4 ? W[16] : 1;
     const growth =
       Math.exp(W[8]) *
-      (11 - card.difficulty) *
-      Math.pow(card.stability, -W[9]) *
+      (11 - previousDifficulty) *
+      Math.pow(stability, -W[9]) *
       (Math.exp(W[10] * (1 - r)) - 1) *
       hardPenalty *
       easyBonus;
-    nextStability = card.stability * (1 + growth);
+    nextStability = stability * (1 + growth);
 
     if (grade >= 3) {
       if (card.stage === 1) nextStage = 2;
@@ -110,7 +120,11 @@ export function reviewFsrsCard(
     }
   }
 
-  const intervalDays = grade === 1 ? 0 : nextInterval(nextStability, 0.9);
+  const learning = card.reviewPhase === 'learning';
+  const inStep = learning || card.reviewPhase === 'relearning';
+  const reviewPhase = grade === 1 ? (learning ? 'learning' : 'relearning')
+    : grade === 2 && inStep ? card.reviewPhase! : 'review';
+  const intervalMs = reviewPhase === 'review' ? nextInterval(nextStability) * MS_PER_DAY : STEP_MS;
 
   return {
     ...card,
@@ -120,7 +134,10 @@ export function reviewFsrsCard(
     reps: card.reps + 1,
     lapses,
     lastReviewAt: now,
-    dueAt: now + intervalDays * MS_PER_DAY,
+    dueAt: now + intervalMs,
+    parameterSet: FSRS_PARAMETER_SET,
+    schedulerPolicyVersion: FSRS_SCHEDULER_POLICY,
+    reviewPhase,
     lastElapsedDays: elapsedDays,
   };
 }
@@ -182,7 +199,7 @@ export function computeRetentionTruth(
     const r = retrievability(elapsedDays, card.stability);
     totalR += r;
     if (r >= 0.85) retainedCount += 1;
-    if (r < 0.9 || card.dueAt <= now) dueCount += 1;
+    if (card.dueAt <= now) dueCount += 1;
     if (card.stage === 4 && card.stability >= 21) masteredCount += 1;
   }
 

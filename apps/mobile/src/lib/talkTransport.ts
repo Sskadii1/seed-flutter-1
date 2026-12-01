@@ -18,6 +18,8 @@ import {
   buildDelegationPayload,
   buildSeedTalkVoicePrompt,
   makeTalkId,
+  approveTalkToolActions,
+  createTalkTranscriptTracker,
 } from '@seed/learning-engine';
 import { TalkAudioEngine, encodeWavFromPcm16 } from './talkAudioEngine';
 
@@ -258,9 +260,15 @@ export async function requestTalkPedagogyDelegation(
 
 export async function requestTalkPronunciationAssessment(
   config: TalkGatewayClientConfig,
-  wavBytes: Uint8Array,
+  wavBytes: Uint8Array | null,
   referenceText: string
 ): Promise<TalkPronunciationResult> {
+  if (!wavBytes || wavBytes.length <= 44 ||
+      String.fromCharCode(...wavBytes.subarray(0, 4)) !== 'RIFF' ||
+      String.fromCharCode(...wavBytes.subarray(8, 12)) !== 'WAVE') {
+    return { status: 'ACOUSTIC_EVIDENCE_UNAVAILABLE', provider: 'none',
+      reason: 'Chưa có bản ghi dành riêng cho bài đánh giá phát âm.' };
+  }
   const url = resolveTalkGatewayEndpoint(config.gatewayUrl, '/api/talk/pronunciation');
   if (!url) {
     return {
@@ -304,7 +312,7 @@ export interface TalkTransportEvents {
   onDiagnosticsPatch?: (patch: Partial<TalkDiagnosticsSnapshot>) => void;
   onReconnecting?: () => void;
   onSubtitle: (entry: TalkSubtitleEntry) => void;
-  onUserTurnTranscript: (text: string, confidence: number | null) => void;
+  onUserTurnTranscript: (text: string, confidence: number | null, turnId: string, revision: number) => void;
   onAiAudioStarted: (responseId?: string) => void;
   onAiAudioFinished: () => void;
   onBargeInDetected: (cancelMs: number) => void;
@@ -353,6 +361,7 @@ export class GeminiLiveTalkTransport implements LiveTalkTransport {
   private ws: WebSocket | null = null;
   private config: TalkGatewayClientConfig;
   private generationId = 1;
+  private transcript = createTalkTranscriptTracker(() => makeTalkId('turn'));
   private setupComplete = false;
   private manualDisconnect = false;
   private reconnectAttempts = 0;
@@ -370,6 +379,7 @@ export class GeminiLiveTalkTransport implements LiveTalkTransport {
 
   async connect(params: Parameters<LiveTalkTransport['connect']>[0]): Promise<void> {
     this.manualDisconnect = false;
+    this.transcript.invalidate();
     this.lastParams = params;
     this.resumptionHandle = params.getSession().sessionResumptionHandle;
     await this.openSocket(params);
@@ -536,7 +546,8 @@ export class GeminiLiveTalkTransport implements LiveTalkTransport {
             interrupted?: boolean;
             turnComplete?: boolean;
             generationComplete?: boolean;
-            inputTranscription?: { text?: string };
+            inputTranscription?: { text?: string; finished?: boolean };
+            interimInputTranscription?: { text?: string };
             outputTranscription?: { text?: string };
             modelTurn?: { parts?: Array<{ inlineData?: { data?: string; mimeType?: string }; text?: string }> };
           };
@@ -579,7 +590,10 @@ export class GeminiLiveTalkTransport implements LiveTalkTransport {
           return;
         }
 
+        if (this.ws !== ws) return;
+
         if (msg.serverContent?.interrupted) {
+          this.transcript.invalidate();
           this.generationId += 1;
           this.interruptCount += 1;
           const cancelMs = params.audio.cancelPlayback(this.generationId);
@@ -593,17 +607,18 @@ export class GeminiLiveTalkTransport implements LiveTalkTransport {
         }
 
         // Auxiliary captions only — never blocks or gates audio playback
-        const inTx = msg.serverContent?.inputTranscription?.text?.trim();
-        if (inTx) {
+        const interim = msg.serverContent?.interimInputTranscription;
+        const input = msg.serverContent?.inputTranscription;
+        for (const [entry, isInterim] of [[interim, true], [input, false]] as const) {
+          if (!entry) continue;
+          const update = this.transcript.observe(entry, isInterim);
+          if (!update) continue;
           params.events.onDiagnosticsPatch?.({ inputTranscriptionSeen: true });
           params.events.onSubtitle({
-            id: makeTalkId('sub_u'),
-            speaker: 'learner',
-            rawText: inTx,
-            isPartial: !msg.serverContent?.turnComplete,
-            timestamp: Date.now(),
+            id: update.id, speaker: 'learner', rawText: update.text,
+            isPartial: !update.final, timestamp: Date.now(),
           });
-          params.events.onUserTurnTranscript(inTx, null);
+          if (update.final) params.events.onUserTurnTranscript(update.text, null, update.id, update.revision);
         }
 
         const outTx = msg.serverContent?.outputTranscription?.text?.trim();
@@ -644,34 +659,25 @@ export class GeminiLiveTalkTransport implements LiveTalkTransport {
         for (const fc of calls) {
           this.deepSeekTasks += 1;
           params.events.onDiagnosticsPatch?.({ deepSeekTaskCount: this.deepSeekTasks });
-          const delegated = await requestTalkPedagogyDelegation(
-            this.config,
-            params.getSession(),
-            fc.args?.utterance ?? ''
+          const source = params.getSession();
+          const turn = this.transcript.current();
+          const gen = this.generationId;
+          const hasSource = turn && source.lifecycleIds.userTurnId === turn.id &&
+            fc.args?.utterance?.trim() === turn.text;
+          const delegated = hasSource
+            ? await requestTalkPedagogyDelegation(this.config, source, turn.text)
+            : null;
+          if (this.ws !== ws || ws.readyState !== WebSocket.OPEN) continue;
+          const actions = approveTalkToolActions(
+            delegated?.actions ?? [], source, params.getSession(),
+            Boolean(hasSource && this.transcript.current()?.revision === turn?.revision && gen === this.generationId)
           );
-          if (delegated) {
-            params.events.onPedagogyResult(
-              delegated.actions,
-              [],
-              delegated.backendMs,
-              delegated.tokensUsed
-            );
+          if (delegated && actions.length) {
+            params.events.onPedagogyResult(actions, [], delegated.backendMs, delegated.tokensUsed);
           }
-          if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-            this.ws.send(
-              JSON.stringify({
-                toolResponse: {
-                  functionResponses: [
-                    {
-                      id: fc.id,
-                      name: fc.name,
-                      response: { actions: delegated?.actions ?? [] },
-                    },
-                  ],
-                },
-              })
-            );
-          }
+          ws.send(JSON.stringify({ toolResponse: { functionResponses: [{
+            id: fc.id, name: fc.name, response: { actions },
+          }] } }));
         }
       };
     });
@@ -851,35 +857,30 @@ export class DeepSeekCascadedTalkTransport implements LiveTalkTransport {
         isPartial: false,
         timestamp: Date.now(),
       });
-      params.events.onUserTurnTranscript(text, null);
+      params.events.onUserTurnTranscript(text, null, makeTalkId('asr_turn'), 1);
+      const source = params.getSession();
 
       const delegated = await requestTalkPedagogyDelegation(
         this.config,
-        params.getSession(),
+        source,
         text
       );
       if (ac.signal.aborted) return;
 
-      const replyText =
-        delegated?.spokenReply?.trim() ||
-        delegated?.actions?.[0]?.explanationVi?.trim() ||
-        '';
-
-      // V3 Rule: NEVER fall back to a hardcoded generic Korean confirmation!
+      const current = params.getSession();
+      if (source.lifecycleIds.sessionId !== current.lifecycleIds.sessionId ||
+          source.lifecycleIds.userTurnId !== current.lifecycleIds.userTurnId ||
+          source.activeTopic !== current.activeTopic) return;
+      const actions = approveTalkToolActions(delegated?.actions ?? [], source, current, !ac.signal.aborted);
+      // If a proposal was suppressed, its bundled spoken correction is suppressed too.
+      const replyText = (delegated?.actions.length ?? 0) > actions.length
+        ? '' : delegated?.spokenReply?.trim() || actions[0]?.explanationVi?.trim() || '';
       if (!replyText) {
-        params.events.onError(
-          'DeepSeek không trả về phản hồi hội thoại hợp lệ cho lượt nói vừa rồi. Vui lòng thử lại hoặc dùng Gemini 3.8 Live.'
-        );
+        params.events.onError('Chưa có phản hồi phù hợp cho lượt vừa rồi. Bạn có thể nói tiếp.');
         return;
       }
-
-      if (delegated) {
-        params.events.onPedagogyResult(
-          delegated.actions,
-          [],
-          delegated.backendMs,
-          delegated.tokensUsed
-        );
+      if (delegated && actions.length) {
+        params.events.onPedagogyResult(actions, [], delegated.backendMs, delegated.tokensUsed);
       }
 
       params.events.onSubtitle({

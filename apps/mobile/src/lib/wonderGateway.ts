@@ -4,6 +4,8 @@ import {
   WonderCropTransform,
   WonderSpatialTeachingAction,
   WonderSpatialTeachingActionSchema,
+  WonderSpatialTeachingActionTypeSchema,
+  WonderRecognitionRegion,
   WonderStroke,
 } from '@seed/schema';
 import {
@@ -15,6 +17,7 @@ import {
 
 export interface BrowserVisionConfig {
   allowCloudAi: boolean;
+  isCloudAllowed?: () => boolean;
   gatewayUrl: string;
   gatewayToken: string;
   /** True when same-origin /api/wonder/health reports visionReady: true */
@@ -282,6 +285,7 @@ export async function parseSseActionStream(
   const actions: WonderSpatialTeachingAction[] = [];
 
   const flushContentLines = () => {
+    if (options?.signal?.aborted) return;
     const lines = contentBuffer.split('\n');
     contentBuffer = lines.pop() ?? '';
     for (const line of lines) {
@@ -350,7 +354,37 @@ export async function parseSseActionStream(
   return { actions, providerId };
 }
 
+export function resolveWonderAnnotationTarget(
+  regions: WonderRecognitionRegion[],
+  action: Pick<WonderServerTutorAction, 'regionId' | 'targetText' | 'sourceRevision'>,
+  revision: number
+) {
+  if (action.sourceRevision && action.sourceRevision !== revision) return null;
+  const target = typeof action.targetText === 'string' ? action.targetText.trim() : '';
+  const region = regions.find((candidate) =>
+    candidate.regionId === action.regionId && candidate.revision === revision
+  );
+  if (!region || !target || region.completeness !== 'complete') return null;
+  if (target === region.recognizedText.trim() && region.strokeIds.length > 0) {
+    return { region, bbox: region.bbox, strokeIds: region.strokeIds, startIndex: 0, endIndex: region.recognizedText.length };
+  }
+  const start = region.recognizedText.indexOf(target);
+  if (start < 0 || region.recognizedText.indexOf(target, start + 1) >= 0) return null;
+  const spans = region.spans.filter((span) =>
+    span.startIndex <= start && span.endIndex >= start + target.length &&
+    span.strokeIds.length > 0 && span.strokeIds.every((id) => region.strokeIds.includes(id))
+  );
+  if (spans.length !== 1) return null;
+  const span = spans[0];
+  // User-confirmed wording alone does not locate a subspan in the ink.
+  if (span.strokeIds.length === region.strokeIds.length && target !== span.text &&
+      span.strokeIds.length > 1) return null;
+  if (span.strokeIds.length === region.strokeIds.length && region.spans.length > 1) return null;
+  return { region, bbox: span.bbox, strokeIds: span.strokeIds, startIndex: start, endIndex: start + target.length };
+}
+
 export async function requestWonderServerTutor(params: {
+  isCloudAllowed: () => boolean;
   regions: Array<{
     regionId: string;
     recognizedText: string;
@@ -369,7 +403,7 @@ export async function requestWonderServerTutor(params: {
   signal?: AbortSignal;
 }): Promise<{ actions: WonderServerTutorAction[]; providerId: string }> {
   const gFetch = (globalThis as unknown as { fetch?: typeof fetch }).fetch;
-  if (typeof gFetch !== 'function' || params.regions.length === 0) {
+  if (!params.isCloudAllowed() || params.signal?.aborted || typeof gFetch !== 'function' || params.regions.length === 0) {
     return { actions: [], providerId: 'offline' };
   }
 
@@ -402,6 +436,7 @@ export async function requestWonderServerTutor(params: {
       }),
     });
     const ct = resp.headers?.get?.('content-type') || '';
+    if (!params.isCloudAllowed() || params.signal?.aborted) return { actions: [], providerId: 'offline' };
     if (!resp.ok) {
       return { actions: [], providerId: `unavailable_${resp.status}` };
     }
@@ -409,8 +444,11 @@ export async function requestWonderServerTutor(params: {
       const streamed = await parseSseActionStream(resp.body, {
         expectedRevision: params.revision,
         signal: params.signal,
-        onAction: params.onStreamAction,
+        onAction: (action, providerId) => {
+          if (params.isCloudAllowed() && !params.signal?.aborted) params.onStreamAction?.(action, providerId);
+        },
       });
+      if (!params.isCloudAllowed() || params.signal?.aborted) return { actions: [], providerId: 'offline' };
       return {
         actions: streamed.actions as WonderServerTutorAction[],
         providerId: streamed.providerId,
@@ -419,12 +457,19 @@ export async function requestWonderServerTutor(params: {
     if (!ct.includes('application/json')) {
       return { actions: [], providerId: `unavailable_${resp.status}` };
     }
+    if (!params.isCloudAllowed() || params.signal?.aborted) return { actions: [], providerId: 'offline' };
     const raw = (await resp.json()) as {
       actions?: WonderServerTutorAction[];
       providerId?: string;
     };
     return {
-      actions: Array.isArray(raw.actions) ? raw.actions : [],
+      actions: params.isCloudAllowed() && !params.signal?.aborted && Array.isArray(raw.actions)
+        ? raw.actions.filter((action) => action && typeof action.regionId === 'string' &&
+          typeof action.targetText === 'string' && typeof action.explanation === 'string' &&
+          typeof action.suggestedCorrection === 'string' && typeof action.hint === 'string' &&
+          (WonderSpatialTeachingActionTypeSchema.safeParse(action.type).success ||
+            action.type === 'WRITE_EXAMPLE' || action.type === 'DRAW_CHECKMARK'))
+        : [],
       providerId: String(raw.providerId || 'vercel-tutor'),
     };
   } catch {
@@ -435,6 +480,7 @@ export async function requestWonderServerTutor(params: {
 export function createBrowserVisionProvider(
   cfg: BrowserVisionConfig
 ): HandwritingRecognitionProvider | undefined {
+  if (!cfg.allowCloudAi) return undefined;
   const cleanGateway = cfg.gatewayUrl.trim().replace(/\/+$/, '');
   const cleanDevKey = (cfg.devDirectApiKey ?? '').trim();
   const gLoc = (globalThis as unknown as { location?: { origin?: string } }).location;
@@ -446,9 +492,6 @@ export function createBrowserVisionProvider(
   // DeepSeek deepseek-flash supports multimodal Vision via https://api.deepseek.com/chat/completions
   const hasDevDirect = !hasGateway && cfg.allowCloudAi && cleanDevKey.length > 0;
 
-  if (!cfg.allowCloudAi && !hasGateway) {
-    return undefined;
-  }
   if (!hasGateway && !hasDevDirect) {
     return undefined;
   }
@@ -467,6 +510,17 @@ export function createBrowserVisionProvider(
     },
     async recognizeRegion(req: ProviderRecognitionRequest): Promise<ProviderRecognitionResult> {
       const t0 = Date.now();
+      if (req.signal?.aborted || cfg.isCloudAllowed?.() === false) {
+        return {
+          status: 'PROVIDER_UNAVAILABLE',
+          recognizedText: '',
+          language: 'unknown',
+          confidence: 0,
+          alternatives: [],
+          providerId: 'local-only',
+          latencyMs: 0,
+        };
+      }
       if (!req.imageDataUrl) {
         return {
           status: 'AMBIGUOUS',

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync, spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
@@ -9,8 +9,8 @@ import { createGatewayServer } from '../services/ai-gateway/server.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
-const DIST_DIR = path.join(ROOT, 'apps', 'mobile', 'dist-web');
-const EVIDENCE_DIR = path.join(ROOT, 'docs', 'visual-evidence-v3');
+const DIST_DIR = process.env.SEED_TEST_WEB_DIST || path.join(ROOT, 'apps', 'mobile', 'dist-web');
+const EVIDENCE_DIR = process.env.SEED_TEST_EVIDENCE_DIR || path.join(ROOT, 'docs', 'visual-evidence-v3');
 const CHROME_PATH = 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe';
 
 const MIME = {
@@ -127,7 +127,7 @@ async function main() {
   const { server: staticSrv, port: webPort } = await startStaticServer();
 
   // Real HTTP AI Gateway configured with NO upstream keys -> proves authentic 503 PROVIDER_UNAVAILABLE handling
-  const gatewaySrv = createGatewayServer({ geminiKey: '', openaiKey: '' });
+  const gatewaySrv = createGatewayServer({ geminiKey: '', openaiKey: '', deepseekKey: '', authToken: '' });
   await new Promise((r) => gatewaySrv.listen(0, '127.0.0.1', r));
   const gatewayUrl = `http://127.0.0.1:${gatewaySrv.address().port}`;
 
@@ -746,6 +746,46 @@ async function main() {
       if (z === 1.5) await snap(cdp, 'zoom_150_percent_check.png');
     }
 
+    // Navigate the existing Board settings and intercept the content request paths.
+    const localNetwork = await evalJs(cdp, `(async () => {
+      const board = window.__WONDER_BOARD_TEST__;
+      board.setGatewayConfig(${JSON.stringify(gatewayUrl)}, '');
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      const press = (predicate) => {
+        const leaf = [...document.querySelectorAll('div, span')].find((el) =>
+          !el.children.length && predicate((el.textContent || '').trim()));
+        if (!leaf) return false;
+        (leaf.closest('[tabindex="0"], [role="button"], button') || leaf.parentElement).click();
+        return true;
+      };
+      const opened = press((text) => text === 'Cài đặt');
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      const toggled = press((text) => text.startsWith('Cho phép gửi chữ viết tới AI qua mạng'));
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      const off = document.body.textContent.includes('Tắt (chỉ cục bộ)');
+      const realFetch = window.fetch;
+      const outgoing = [];
+      window.fetch = (url, init) => {
+        if (['/api/wonder/recognize', '/api/wonder/tutor'].some((endpoint) => String(url).includes(endpoint)) && init?.method === 'POST') {
+          outgoing.push(String(url).split('/').at(-1));
+          return Promise.resolve(new Response('{}', { status: 503 }));
+        }
+        return realFetch(url, init);
+      };
+      try {
+        board.clearBoard();
+        board.insertSample('나무', 'tutor', 90, 100);
+        await new Promise((resolve) => setTimeout(resolve, 1400));
+        await board.runAnalysisNow();
+        return { opened, toggled, off, outgoing };
+      } finally {
+        window.fetch = realFetch;
+      }
+    })()`);
+    assert.ok(localNetwork.opened && localNetwork.toggled && localNetwork.off, JSON.stringify(localNetwork));
+    assert.deepEqual(localNetwork.outgoing, [], 'Configured gateway must receive no ink or text under local-only');
+    trace.push({ session: 'PHASE1-LOCAL-ONLY', ...localNetwork });
+
     fs.writeFileSync(
       path.join(EVIDENCE_DIR, 'session-trace.json'),
       JSON.stringify({ capturedAt: new Date().toISOString(), trace }, null, 2)
@@ -757,7 +797,10 @@ async function main() {
     staticSrv.close();
     gatewaySrv.close();
     try {
-      execFileSync('cmd', ['/c', 'rmdir', '/s', '/q', tmpDir], { stdio: 'ignore' });
+      const tempRoot = path.resolve(os.tmpdir());
+      if (path.dirname(path.resolve(tmpDir)) === tempRoot && path.basename(tmpDir).startsWith('seed-wb-v3-')) {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+      }
     } catch {
       // best-effort temp cleanup
     }

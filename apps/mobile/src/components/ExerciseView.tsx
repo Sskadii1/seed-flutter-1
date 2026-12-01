@@ -1,23 +1,29 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
-import type { Exercise, FsrsGrade } from '@seed/schema';
+import type { Exercise, LearningOutcome } from '@seed/schema';
 import {
   composeHangulFromJamo,
   evaluateExerciseSubmission,
   type ExerciseSubmission,
   type FeedbackEvaluation,
 } from '@seed/learning-engine';
-import { describeSpeakerVariant, speakKorean } from '../lib/speech';
+import { speakKorean } from '../lib/speech';
 import { HangulKeyboard } from './HangulKeyboard';
 import { GeometricBadge, TactileButton } from './SeedArt';
 
+export interface ExerciseCompletion {
+  attemptId: string;
+  firstObservedAt: number;
+  outcome: LearningOutcome;
+  followupOutcome?: LearningOutcome;
+  wrongAttempts: number;
+  requeueAtEnd: boolean;
+}
+
 interface ExerciseViewProps {
   exercise: Exercise;
-  onComplete: (result: {
-    grade: FsrsGrade;
-    wrongAttempts: number;
-    requeueAtEnd: boolean;
-  }) => void;
+  attemptId: string;
+  onComplete: (result: ExerciseCompletion) => void;
 }
 
 const STAGE_LABELS: Record<number, string> = {
@@ -27,7 +33,7 @@ const STAGE_LABELS: Record<number, string> = {
   4: 'Nấc 4 • Tự gõ',
 };
 
-export function ExerciseView({ exercise, onComplete }: ExerciseViewProps) {
+export function ExerciseView({ exercise, attemptId, onComplete }: ExerciseViewProps) {
   const [selectedOptionId, setSelectedOptionId] = useState<string | null>(null);
   const [selectedTokens, setSelectedTokens] = useState<string[]>([]);
   const [jamoTokens, setJamoTokens] = useState<string[]>([]);
@@ -42,6 +48,8 @@ export function ExerciseView({ exercise, onComplete }: ExerciseViewProps) {
   const [activeAudioInfo, setActiveAudioInfo] = useState<string | null>(null);
   const [variantIdx, setVariantIdx] = useState(0);
   const startTimeRef = useRef(Date.now());
+  const firstObserved = useRef<{ at: number; outcome: LearningOutcome } | null>(null);
+  const audioPlayed = useRef(false);
 
   useEffect(() => {
     setSelectedOptionId(null);
@@ -58,6 +66,8 @@ export function ExerciseView({ exercise, onComplete }: ExerciseViewProps) {
         exercise.type === 'guided_personal_output'
     );
     startTimeRef.current = Date.now();
+    firstObserved.current = null;
+    audioPlayed.current = false;
   }, [exercise.id, exercise.type]);
 
   const isResolved = feedback !== null && feedback.status !== 'prompt_retry';
@@ -71,12 +81,9 @@ export function ExerciseView({ exercise, onComplete }: ExerciseViewProps) {
         const res = speakKorean(target.hangul.replace(/[\[\]]/g, ''), {
           speakerId: variant.speakerId,
           rate: variant.rate,
+          onSpoken: () => { audioPlayed.current = true; },
         });
-        setActiveAudioInfo(
-          res.supported
-            ? res.description
-            : `${describeSpeakerVariant(variant.speakerId, variant.rate)} • /${target.ipa}/`
-        );
+        setActiveAudioInfo(res.supported ? res.description : 'Thiết bị chưa phát được âm thanh tiếng Hàn.');
       }
       return;
     }
@@ -91,8 +98,9 @@ export function ExerciseView({ exercise, onComplete }: ExerciseViewProps) {
       textToSpeak = exercise.targetText;
     }
     if (textToSpeak) {
-      const res = speakKorean(textToSpeak, { rate: 'normal' });
-      setActiveAudioInfo(res.supported ? res.description : textToSpeak);
+      const res = speakKorean(textToSpeak, { rate: 'normal',
+        onSpoken: exercise.type === 'audio_dictation' ? () => { audioPlayed.current = true; } : undefined });
+      setActiveAudioInfo(res.supported ? res.description : 'Thiết bị chưa phát được âm thanh tiếng Hàn.');
     }
   };
 
@@ -127,6 +135,16 @@ export function ExerciseView({ exercise, onComplete }: ExerciseViewProps) {
       forceReveal,
       responseTimeMs: Date.now() - startTimeRef.current,
     });
+    if (!firstObserved.current) {
+      const needsAudio = exercise.type === 'hvpt_minimal_pair' || exercise.type === 'audio_dictation';
+      const outcome: LearningOutcome = forceReveal ? 'NO_RESPONSE'
+        : result.status === 'practice_completed' ? 'COMPLETION_ONLY'
+        : needsAudio && !audioPlayed.current ? 'RECOGNITION_UNCERTAIN'
+        : exercise.type === 'guided_personal_output' || exercise.type === 'sentence_scramble'
+          ? (result.status === 'passed_first_try' ? 'ASSISTED_SUCCESS' : 'COMPLETION_ONLY')
+        : result.status === 'passed_first_try' ? 'INDEPENDENT_SUCCESS' : 'INDEPENDENT_ERROR';
+      firstObserved.current = { at: Date.now(), outcome };
+    }
     setFeedback(result);
     if (result.status === 'prompt_retry') {
       setAttemptNumber(2);
@@ -135,15 +153,14 @@ export function ExerciseView({ exercise, onComplete }: ExerciseViewProps) {
 
   const handleContinue = () => {
     if (!feedback || feedback.status === 'prompt_retry') return;
-    const wrongAttempts =
-      feedback.status === 'passed_first_try'
-        ? 0
-        : feedback.status === 'passed_self_repair'
-          ? 1
-          : 2;
+    const first = firstObserved.current;
+    if (!first) return;
     onComplete({
-      grade: feedback.fsrsGrade,
-      wrongAttempts,
+      attemptId,
+      firstObservedAt: first.at,
+      outcome: first.outcome,
+      followupOutcome: feedback.status === 'passed_self_repair' ? 'GUIDED_REPAIR' : undefined,
+      wrongAttempts: first.outcome === 'INDEPENDENT_ERROR' ? 1 : 0,
       requeueAtEnd: feedback.requeueAtEnd,
     });
   };
@@ -358,9 +375,11 @@ export function ExerciseView({ exercise, onComplete }: ExerciseViewProps) {
             />
             <Text style={styles.feedbackTitle}>
               {feedback.status === 'prompt_retry' && 'Gợi ý tự sửa'}
-              {feedback.status === 'passed_first_try' && 'Chính xác'}
+              {feedback.status === 'passed_first_try' &&
+                (exercise.type === 'guided_personal_output' ? 'Đạt yêu cầu của mẫu luyện' : 'Chính xác')}
               {feedback.status === 'passed_self_repair' && 'Tự sửa đúng'}
               {feedback.status === 'failed_reveal' && 'Giải thích'}
+              {feedback.status === 'practice_completed' && 'Đã luyện tập'}
             </Text>
           </View>
           <Text style={styles.feedbackBody}>
@@ -376,7 +395,7 @@ export function ExerciseView({ exercise, onComplete }: ExerciseViewProps) {
         {!isResolved ? (
           <>
             <TactileButton
-              label="Kiểm tra"
+              label={exercise.type === 'shadowing_speak' ? 'Hoàn thành lượt luyện' : 'Kiểm tra'}
               variant="caramel"
               disabled={!hasInput && exercise.type !== 'shadowing_speak'}
               onPress={() => handleSubmit(false)}

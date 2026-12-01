@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { WonderAnnotationSchema, WONDER_BOARD_THEMES } from '@seed/schema';
 import {
   analyzeBoardPedagogy,
-  applyWonderLearningEventsToProfile,
+  boardObservation,
+  projectVerifiedProfile,
   boxesIntersect,
   computeCollisionFreePlacement,
   computeDirtyRegions,
@@ -354,8 +355,7 @@ test('Group F (F01-F08): Reconciliation preserves completed annotations on move,
 
   // Unconfirmed recognition_uncertainty must NEVER penalize BKT/Elo
   const initProf = createInitialAiProfile();
-  const afterUnc = applyWonderLearningEventsToProfile(initProf, [
-    {
+  const afterUnc = projectVerifiedProfile(initProf, boardObservation('fixture', {
       eventId: 'u1',
       boardId: 'bRec',
       eventType: 'recognition_uncertainty',
@@ -363,9 +363,8 @@ test('Group F (F01-F08): Reconciliation preserves completed annotations on move,
       recognizedText: '',
       confirmed: false,
       timestamp: Date.now(),
-    },
-  ]);
-  assert.equal(afterUnc.eloRating, initProf.eloRating);
+    }));
+  assert.deepEqual(afterUnc, initProf);
 
   // Malformed annotation missing required fields throws ZodError
   assert.throws(() => WonderAnnotationSchema.parse({ annotation_id: 'bad' }));

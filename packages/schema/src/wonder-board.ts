@@ -914,6 +914,9 @@ export interface WonderLearningEvent {
     | 'independent_usage'
     | 'exposure';
   linkedAnnotationId?: string;
+  sourceRegionId?: string;
+  sourceRevision?: number;
+  verifiedInk?: boolean;
 }
 
 export interface WonderTelemetryMetrics {

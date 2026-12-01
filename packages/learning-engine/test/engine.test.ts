@@ -140,7 +140,7 @@ test('2-Step Prompt-First feedback hides answer on first error and validates per
   assert.equal(queue.length, 6);
 });
 
-test('Background Adaptive AI (BKT + Elo-IRT + 85% Rule + ZPDES) adapts to learner responses', () => {
+test('Legacy deterministic ranker and learner-model simulation respond to correctness', () => {
   let profile = createInitialAiProfile();
   const all = getAllExercises();
   const stage4Particle = all.find((e) => e.id === 'u1-l1-ex4')!;

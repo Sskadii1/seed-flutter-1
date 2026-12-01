@@ -31,7 +31,7 @@ export function describeSpeakerVariant(speakerId: SpeakerId, rate: SpeakingRate)
  */
 export function speakKorean(
   text: string,
-  options?: { speakerId?: SpeakerId; rate?: SpeakingRate }
+  options?: { speakerId?: SpeakerId; rate?: SpeakingRate; onSpoken?: () => void }
 ): { supported: boolean; description: string } {
   const speakerId = options?.speakerId ?? 'female_seoul_1';
   const rate = options?.rate ?? 'normal';
@@ -52,6 +52,8 @@ export function speakKorean(
         utterance.rate = RATE_VALUES[rate];
         const voices = synth.getVoices();
         const krVoice = voices.find((v) => v.lang.toLowerCase().startsWith('ko'));
+        if (options?.onSpoken && !krVoice) return { supported: false, description };
+        if (options?.onSpoken) utterance.onend = options.onSpoken;
         if (krVoice) {
           utterance.voice = krVoice;
         }
