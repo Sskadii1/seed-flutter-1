@@ -1,5 +1,8 @@
 # SEED — Kiến trúc AI Thích ứng Chạy Nền (Background Adaptive Tutoring Engine)
 
+> Tài liệu thiết kế trước Phase 1. Tên runtime là SEED Adaptive Ranker V1. Phạm vi ZPDES và tỷ lệ .85 được cập nhật trong [hợp đồng Phase 1](research/SEED_PHASE1_EVIDENCE_CONTRACT.md).
+
+
 > **Mục tiêu:** Thay vì một chatbot LLM chỉ trả lời thụ động và tốn chi phí API, SEED vận hành một **hệ thống AI sư phạm chạy nền (zero-latency, xác định, giải thích được)** dựa trên các công trình bình duyệt hàng đầu từ **IEEE Transactions on Learning Technologies**, **Nature Communications**, **Journal of Educational Data Mining (JEDM)**, **Computers & Education** và **ACM SIGKDD**.
 
 ---

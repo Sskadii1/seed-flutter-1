@@ -1,3 +1,4 @@
+import { commitLearningObservation, createInitialState } from '../../../apps/mobile/src/store/learningStore';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
@@ -5,7 +6,8 @@ import { WonderBoardActionSchema } from '@seed/schema';
 import {
   alignVisionWordsToStrokeClusters,
   applyConfirmedUserTranscript,
-  applyWonderLearningEventsToProfile,
+  boardObservation,
+  createInitialAiProfile,
   boxesIntersect,
   buildBoardContextModel,
   buildHangulStrokeOrderDemo,
@@ -17,7 +19,6 @@ import {
   computeQueueSpeedMultiplier,
   computeStrokeBoundingBox,
   createEmptyWonderBoard,
-  createInitialAiProfile,
   deduplicateWonderAnnotations,
   evaluateSelfCorrectionEvidence,
   evaluateWonderBoardBenchmarkV3,
@@ -356,7 +357,7 @@ test('V3-4 Zero-Knowledge Beginner Micro-Teaching Loop + Cognitive Load Throttli
   assert.ok(t3.deferredActions.length >= 1);
 });
 
-test('V3-5 Evidence-Based Self-Correction & Idempotent BKT/Elo Profile Updates', () => {
+test('V3-5 Evidence-Based Self-Correction and Idempotent Assisted History', () => {
   const b = createEmptyWonderBoard('b_ev');
   b.strokes = generateHandwrittenStrokesForText({
     boardId: b.id,
@@ -436,8 +437,7 @@ test('V3-5 Evidence-Based Self-Correction & Idempotent BKT/Elo Profile Updates',
   const validEv = evaluateSelfCorrectionEvidence(schoolAnn, regs, ctx);
   assert.equal(validEv.resolved, true);
 
-  // Idempotent Elo/BKT updates: replaying same idempotencyKey has zero second change!
-  const keys = new Set<string>();
+  // Guided correction is useful history and has no independent mastery projection.
   const evt = {
     eventId: 'e1',
     idempotencyKey: 'fix:b_ev:ann1',
@@ -449,12 +449,16 @@ test('V3-5 Evidence-Based Self-Correction & Idempotent BKT/Elo Profile Updates',
     evidenceKind: 'guided_self_correction' as const,
     timestamp: Date.now(),
   };
-  const p0 = createInitialAiProfile();
-  const p1 = applyWonderLearningEventsToProfile(p0, [evt], keys);
-  const p2 = applyWonderLearningEventsToProfile(p1, [evt], keys);
-  assert.ok(p1.eloRating !== p0.eloRating);
-  assert.equal(p2.eloRating, p1.eloRating);
-  assert.equal(p2.totalResponses, p1.totalResponses);
+  const p0 = createInitialState();
+  const local = { getItem: () => null, setItem: () => {} };
+  const observation = boardObservation(p0.learnerScope!, evt);
+  const p1 = commitLearningObservation(p0, observation, local);
+  const p2 = commitLearningObservation(p1.nextState, observation, local);
+  assert.equal(p1.status, 'accepted');
+  assert.equal(p2.status, 'duplicate');
+  assert.deepEqual(p2.nextState.aiProfile, p0.aiProfile);
+  assert.deepEqual(p2.nextState.cards, p0.cards);
+  assert.equal(Object.values(p2.nextState.learningReceipts!)[0].outcome, 'GUIDED_REPAIR');
 });
 
 test('V3-6 Production AI Gateway enforces auth, rate limits, 503 unavailability, and mocked Vision 200 contract', async () => {

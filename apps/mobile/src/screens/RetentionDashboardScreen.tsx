@@ -1,27 +1,31 @@
 import React, { useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
-import { computeRetentionTruth } from '@seed/learning-engine';
+import { computeRetentionTruth, CONCEPTS } from '@seed/learning-engine';
 import { SUPABASE_MIGRATION_SQL } from '../lib/supabase';
-import { getEffectiveNow, type SeedLearningState } from '../store/learningStore';
+import { getEffectiveNow, runDemo30DaySimulation, type SeedLearningState } from '../store/learningStore';
 import { GeometricBadge, TactileButton } from '../components/SeedArt';
 
 interface RetentionDashboardScreenProps {
   state: SeedLearningState;
-  onRunDemo30Days: () => void;
-  onResetState: () => void;
 }
 
 export function RetentionDashboardScreen({
   state,
-  onRunDemo30Days,
-  onResetState,
 }: RetentionDashboardScreenProps) {
   const { width } = useWindowDimensions();
   const isPhone = width < 640;
   const [showSql, setShowSql] = useState(false);
+  const [demo, setDemo] = useState<SeedLearningState | null>(null);
   const now = getEffectiveNow(state);
   const cards = Object.values(state.cards);
-  const firstTryFlags = state.attempts.map((a) => (a.wrongAttempts === 0 ? 1 : 0));
+  const verifiedAttempts = state.attempts.filter((attempt) => attempt.provenance === 'verified-evidence-v1');
+  const firstTryFlags = verifiedAttempts.map((attempt) => Number(attempt.outcome === 'INDEPENDENT_SUCCESS'));
+  const receipts = Object.values(state.learningReceipts ?? {});
+  const assistedCount = receipts.filter((receipt) =>
+    ['ASSISTED_SUCCESS', 'GUIDED_REPAIR', 'DEMONSTRATION_REPETITION'].includes(receipt.outcome)).length;
+  const completedCount = receipts.filter((receipt) => receipt.projections.engagement).length;
+  const skillEstimates = Object.entries(state.aiProfile.evidenceSkills ?? {});
+  const skillRatings = Object.entries(state.aiProfile.evidenceElo ?? {});
   const metrics = computeRetentionTruth(cards, firstTryFlags, now);
 
   const retentionPct = Math.round(metrics.averageRetrievability * 100);
@@ -34,33 +38,35 @@ export function RetentionDashboardScreen({
           <GeometricBadge name="chart" size={34} />
           <View style={{ flex: 1 }}>
             <Text style={styles.title}>Thống kê trí nhớ</Text>
-            <Text style={styles.subtitle}>Theo dõi mức nhớ thực tế theo thời gian.</Text>
+            <Text style={styles.subtitle}>Kết quả đã quan sát và các ước lượng được tính từ hồ sơ học.</Text>
           </View>
         </View>
         <View style={styles.demoRow}>
           <TactileButton
-            label="Mô phỏng 30 ngày"
+            label={demo ? "Đóng mô phỏng" : "Mô phỏng 30 ngày"}
             variant="caramel"
-            onPress={onRunDemo30Days}
-          />
-          <TactileButton
-            label="Đặt lại"
-            variant="outline"
-            onPress={onResetState}
+            onPress={() => setDemo(demo ? null : runDemo30DaySimulation())}
           />
         </View>
       </View>
+
+      {demo && (
+        <View style={styles.panel}>
+          <Text style={styles.panelTitle}>Mô phỏng với dữ liệu mẫu</Text>
+          <Text style={styles.aiNote}>{Object.keys(demo.cards).length} thẻ mẫu · {demo.attempts.length} lượt ôn mẫu</Text>
+        </View>
+      )}
 
       <View style={styles.kpiGrid}>
         <View style={styles.kpiCard}>
           <Text style={styles.kpiValue}>
             {metrics.totalTrackedCards > 0 ? `${retentionPct}%` : '—'}
           </Text>
-          <Text style={styles.kpiLabel}>Độ nhớ hiện tại</Text>
+          <Text style={styles.kpiLabel}>Khả năng nhớ ước tính</Text>
         </View>
         <View style={styles.kpiCard}>
           <Text style={styles.kpiValue}>{metrics.masteredCount}</Text>
-          <Text style={styles.kpiLabel}>Thuộc thật</Text>
+          <Text style={styles.kpiLabel}>Thẻ đạt ngưỡng ôn dài</Text>
         </View>
         <View style={styles.kpiCard}>
           <Text style={styles.kpiValue}>{state.totalXp}</Text>
@@ -68,24 +74,30 @@ export function RetentionDashboardScreen({
         </View>
         <View style={styles.kpiCard}>
           <Text style={styles.kpiValue}>
-            {state.attempts.length > 0 ? `${accuracyPct}%` : '—'}
+            {verifiedAttempts.length ? `${accuracyPct}%` : '—'}
           </Text>
-          <Text style={styles.kpiLabel}>Đúng lần đầu</Text>
+          <Text style={styles.kpiLabel}>Đúng lần đầu đã xác minh</Text>
         </View>
       </View>
 
       <View style={styles.panel}>
         <View style={styles.sqlHeader}>
-          <Text style={styles.panelTitle}>Chẩn đoán AI (BKT & Elo-IRT)</Text>
-          <Text style={styles.eloBadge}>Elo {Math.round(state.aiProfile.eloRating)}</Text>
+          <Text style={styles.panelTitle}>Ước lượng theo kỹ năng</Text>
         </View>
-        <Text style={styles.aiNote}>{state.aiProfile.lastRecommendationVi}</Text>
-        {Object.values(state.aiProfile.skills).map((sk) => {
+        <Text style={styles.aiNote}>{completedCount} lượt hoạt động · {assistedCount} lượt có hỗ trợ</Text>
+        {state.historicalIntegrity === 'legacy-provenance-incomplete' && (
+          <Text style={styles.aiNote}>Các lượt cũ được lưu trong lịch sử. Bảng kết quả độc lập dùng các lượt có xác minh.</Text>
+        )}
+        {!skillEstimates.length && <Text style={styles.aiNote}>Chưa đủ dữ liệu đánh giá độc lập.</Text>}
+        {skillRatings.map(([skill, rating]) => (
+          <Text key={skill} style={styles.aiNote}>{skill} · Elo ước lượng {Math.round(rating.rating)}</Text>
+        ))}
+        {skillEstimates.map(([key, sk]) => {
           const pct = Math.round(sk.pKnown * 100);
           return (
-            <View key={sk.kcId} style={styles.stageRow}>
+            <View key={key} style={styles.stageRow}>
               <View style={styles.stageTop}>
-                <Text style={styles.stageLabel}>{sk.labelVi}</Text>
+                <Text style={styles.stageLabel}>{CONCEPTS.get(sk.conceptId)?.label ?? sk.conceptId} · {sk.skill}</Text>
                 <Text style={styles.stageCount}>{pct}%</Text>
               </View>
               <View style={[styles.barTrack, { backgroundColor: '#EEF6F0' }]}>
@@ -102,7 +114,7 @@ export function RetentionDashboardScreen({
       </View>
 
       <View style={styles.panel}>
-        <Text style={styles.panelTitle}>Mức độ thành thạo</Text>
+        <Text style={styles.panelTitle}>Phân bố giai đoạn thẻ ôn</Text>
         {([1, 2, 3, 4] as const).map((stage) => {
           const count = metrics.stageDistribution[stage];
           const pct =

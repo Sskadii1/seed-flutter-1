@@ -3,6 +3,11 @@
   "installCommand": "pnpm install",
   "buildCommand": "pnpm export:web",
   "outputDirectory": "apps/mobile/dist-web",
+  "git": {
+    "deploymentEnabled": {
+      "codex/seed-scientific-phase-1": false
+    }
+  },
   "rewrites": [
     {
       "source": "/((?!api/|_expo/|favicon\\.ico).*)",

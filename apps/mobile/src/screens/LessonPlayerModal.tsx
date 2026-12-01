@@ -6,16 +6,16 @@ import type {
   DialogueLine,
   Exercise,
   ExplicitRule,
-  FsrsGrade,
   GradedMicroStory,
   GrammarPoint,
   VocabItem,
 } from '@seed/schema';
-import { selectRemedialExercise } from '@seed/learning-engine';
-import { ExerciseView } from '../components/ExerciseView';
+import { nextLessonPhase, selectRemedialExercise } from '@seed/learning-engine';
+import { ExerciseView, type ExerciseCompletion } from '../components/ExerciseView';
 import { RuleCard } from '../components/RuleCard';
 import { GeometricBadge, TactileButton } from '../components/SeedArt';
 import { speakKorean } from '../lib/speech';
+import type { ExerciseOutcomeInput, RankerDecision } from '../store/learningStore';
 
 export interface ActiveLessonSession {
   id: string;
@@ -31,17 +31,16 @@ export interface ActiveLessonSession {
   dialogue?: DialogueLine[];
   microStory?: GradedMicroStory;
   exercises: Exercise[];
+  reviewCardKeys?: Record<string, string>;
+  eligibleRemedialIds?: string[];
+  rankerDecision?: RankerDecision;
 }
 
 interface LessonPlayerModalProps {
   session: ActiveLessonSession | null;
   aiProfile: AdaptiveAiProfile;
   onClose: () => void;
-  onRecordExercise: (params: {
-    exercise: Exercise;
-    grade: FsrsGrade;
-    wrongAttempts: number;
-  }) => number;
+  onRecordExercise: (params: Omit<ExerciseOutcomeInput, 'category'>) => Promise<number | null>;
   onFinishLesson: (lessonId: string) => void;
 }
 
@@ -59,11 +58,23 @@ export function LessonPlayerModal({
   const [firstTryPasses, setFirstTryPasses] = useState(0);
   const [totalCompleted, setTotalCompleted] = useState(0);
   const [remedialCount, setRemedialCount] = useState(0);
+  const [instanceId, setInstanceId] = useState('');
+  const [verifiedCount, setVerifiedCount] = useState(0);
+  const [saveFailed, setSaveFailed] = useState(false);
+  const completedIndices = React.useRef(new Set<number>());
+  const pendingIndices = React.useRef(new Set<number>());
+  const activeSessionRef = React.useRef(session);
+  activeSessionRef.current = session;
 
   React.useEffect(() => {
     if (session) {
       const hasIntro = session.explicitRules.length > 0 || session.vocabPreview.length > 0;
-      setPhase(hasIntro ? 'intro' : 'exercises');
+      setPhase(nextLessonPhase(hasIntro, Boolean(session.dialogue || session.microStory)));
+      setInstanceId(globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`);
+      completedIndices.current.clear();
+      pendingIndices.current.clear();
+      setVerifiedCount(0);
+      setSaveFailed(false);
       setQueue([...session.exercises]);
       setIdx(0);
       setSessionXp(0);
@@ -78,28 +89,41 @@ export function LessonPlayerModal({
   const currentExercise = queue[idx];
   const progressPct = Math.round(((idx + 1) / Math.max(1, queue.length)) * 100);
 
-  const handleExerciseComplete = (res: {
-    grade: FsrsGrade;
-    wrongAttempts: number;
-    requeueAtEnd: boolean;
-  }) => {
-    if (!currentExercise) return;
-    const earned = onRecordExercise({
+  const handleExerciseComplete = async (res: ExerciseCompletion) => {
+    if (!currentExercise || completedIndices.current.has(idx) || pendingIndices.current.has(idx)) return;
+    pendingIndices.current.add(idx);
+    const repeated = queue.slice(0, idx).some((exercise) => exercise.id === currentExercise.id);
+    const outcome = repeated && res.outcome === 'INDEPENDENT_SUCCESS' ? 'ASSISTED_SUCCESS'
+      : repeated && res.outcome === 'INDEPENDENT_ERROR' ? 'COMPLETION_ONLY' : res.outcome;
+    const earned = await onRecordExercise({
       exercise: currentExercise,
-      grade: res.grade,
-      wrongAttempts: res.wrongAttempts,
+      source: session.reviewCardKeys?.[currentExercise.id] ? 'review' : 'learn',
+      sourceId: session.id,
+      reviewCardKey: session.reviewCardKeys?.[currentExercise.id],
+      ...res,
+      outcome,
+      assistance: repeated ? 'model' : 'none',
     });
+    if (activeSessionRef.current !== session) return;
+    pendingIndices.current.delete(idx);
+    if (earned === null) {
+      setSaveFailed(true);
+      return;
+    }
+    setSaveFailed(false);
+    completedIndices.current.add(idx);
     setSessionXp((x) => x + earned);
     setTotalCompleted((c) => c + 1);
-    if (res.wrongAttempts === 0) {
-      setFirstTryPasses((p) => p + 1);
+    if (outcome === 'INDEPENDENT_SUCCESS' || outcome === 'INDEPENDENT_ERROR') {
+      setVerifiedCount((count) => count + 1);
+      if (outcome === 'INDEPENDENT_SUCCESS') setFirstTryPasses((p) => p + 1);
     }
 
     let nextQueue = queue;
-    if (res.requeueAtEnd && queue.length < session.exercises.length + 4) {
-      // ZPDES Remedial Scaffolding: insert a lower-stage scaffold before re-testing
+    if (res.requeueAtEnd && !session.reviewCardKeys?.[currentExercise.id] && queue.length < session.exercises.length + 4) {
+      // Offer a scoped scaffold and retry after the lesson's remaining tasks.
       if (remedialCount < 2) {
-        const scaffold = selectRemedialExercise(currentExercise, aiProfile);
+        const scaffold = selectRemedialExercise(currentExercise, aiProfile, session.eligibleRemedialIds ?? session.exercises.map((ex) => ex.id));
         if (scaffold && !queue.some((q) => q.id === scaffold.id)) {
           nextQueue = [...queue, scaffold, currentExercise];
           setRemedialCount((r) => r + 1);
@@ -114,10 +138,8 @@ export function LessonPlayerModal({
 
     if (idx + 1 < nextQueue.length) {
       setIdx(idx + 1);
-    } else if (session.dialogue || session.microStory) {
-      setPhase('story');
     } else {
-      onFinishLesson(session.id);
+      if (!session.reviewCardKeys && session.id !== 'smart-daily' && session.id !== 'interleaved-drill') onFinishLesson(session.id);
       setPhase('done');
     }
   };
@@ -185,7 +207,7 @@ export function LessonPlayerModal({
               <TactileButton
                 label="Bắt đầu luyện tập"
                 variant="caramel"
-                onPress={() => setPhase('exercises')}
+                onPress={() => setPhase(nextLessonPhase(false, Boolean(session.dialogue || session.microStory)))}
               />
             </View>
           )}
@@ -195,7 +217,9 @@ export function LessonPlayerModal({
               <Text style={styles.stepLabel}>
                 Câu {idx + 1} / {queue.length}
               </Text>
-              <ExerciseView exercise={currentExercise} onComplete={handleExerciseComplete} />
+              {saveFailed && <Text>Chưa lưu được lượt học. Hãy thử tiếp tục lại.</Text>}
+              <ExerciseView key={`${instanceId}:${idx}`} attemptId={`${instanceId}:${idx}`}
+                exercise={currentExercise} onComplete={handleExerciseComplete} />
             </View>
           )}
 
@@ -235,12 +259,9 @@ export function LessonPlayerModal({
               )}
 
               <TactileButton
-                label="Hoàn thành"
+                label="Bắt đầu luyện tập"
                 variant="caramel"
-                onPress={() => {
-                  onFinishLesson(session.id);
-                  setPhase('done');
-                }}
+                onPress={() => setPhase('exercises')}
               />
             </View>
           )}
@@ -248,7 +269,7 @@ export function LessonPlayerModal({
           {phase === 'done' && (
             <View style={styles.doneCard}>
               <GeometricBadge name="star" size={44} />
-              <Text style={styles.doneTitle}>Hoàn thành bài học</Text>
+              <Text style={styles.doneTitle}>Hoàn thành {totalCompleted} hoạt động</Text>
               <View style={styles.summaryRow}>
                 <View style={styles.summaryBox}>
                   <Text style={styles.summaryVal}>+{sessionXp} XP</Text>
@@ -256,7 +277,7 @@ export function LessonPlayerModal({
                 </View>
                 <View style={styles.summaryBox}>
                   <Text style={styles.summaryVal}>
-                    {firstTryPasses}/{totalCompleted}
+                    {verifiedCount ? `${firstTryPasses}/${verifiedCount}` : '—'}
                   </Text>
                   <Text style={styles.summaryLbl}>Đúng lần đầu</Text>
                 </View>

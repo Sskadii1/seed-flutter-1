@@ -6,7 +6,7 @@ import {
   type FsrsCardState,
   type FsrsGrade,
 } from '@seed/schema';
-import { attachParticle, hasBatchim, normalizeKoreanAnswer } from './hangul';
+import { attachParticle, normalizeKoreanAnswer } from './hangul';
 import { autoGradeAttempt, MS_PER_DAY, retrievability } from './fsrs';
 
 export type ExerciseSubmission =
@@ -16,6 +16,7 @@ export type ExerciseSubmission =
   | { kind: 'shadowing_done' };
 
 export type FeedbackEvaluation =
+  | { status: 'practice_completed'; revealAnswer: false; explanation: string; requeueAtEnd: false }
   | {
       status: 'prompt_retry';
       revealAnswer: false;
@@ -39,68 +40,46 @@ export type FeedbackEvaluation =
 
 function validateGuidedPersonalSentence(
   text: string,
-  mustIncludeAny: string[],
-  mustIncludeTopicParticle: boolean
-): { ok: boolean; customHint?: string } {
-  const cleaned = text.trim();
-  if (cleaned.length < 6) {
-    return {
-      ok: false,
-      customHint: 'Câu quá ngắn. Hãy viết theo mẫu: 저는 [Tên]이에요/예요. 저는 [Nghề]이에요/예요.',
-    };
-  }
-
-  const hasHangul = /[\uAC00-\uD7A3]/.test(cleaned);
-  if (!hasHangul) {
-    return {
-      ok: false,
-      customHint: 'Hãy gõ bằng chữ Hangul (bật bàn phím Hàn ảo bên dưới nếu chưa cài bộ gõ).',
-    };
-  }
-
-  const hasCopula = mustIncludeAny.some((suffix) => cleaned.includes(suffix));
-  if (!hasCopula) {
-    return {
-      ok: false,
-      customHint: 'Đừng quên gắn đuôi câu 이에요 (có patchim) hoặc 예요 (không patchim) ở cuối câu.',
-    };
-  }
-
-  if (mustIncludeTopicParticle && !cleaned.includes('은') && !cleaned.includes('는')) {
-    return {
-      ok: false,
-      customHint: 'Người Việt hay quên trợ từ chủ đề! Hãy thêm 저는 hoặc 제 이름은 ở đầu câu.',
-    };
-  }
-
-  // Morphophonemic check on 저는 / 이름 patterns
-  if (cleaned.includes('저은')) {
-    return {
-      ok: false,
-      customHint: 'Chú ý: "저" không có patchim nên phải dùng "저는", không dùng "저은".',
-    };
-  }
-  if (cleaned.includes('이름는')) {
-    return {
-      ok: false,
-      customHint: 'Chú ý: "이름" có patchim ㅁ nên phải dùng "이름은", không dùng "이름는".',
-    };
-  }
-
-  // Check common Unit 1 nouns preceding copula 이에요/예요
-  const wordsToCheck = ['학생', '선생님', '회사원', '사람', '친구'];
-  for (const w of wordsToCheck) {
-    const expected = attachParticle(w, '이에요/예요');
-    const wrong = hasBatchim(w) ? `${w}예요` : `${w}이에요`;
-    if (cleaned.includes(wrong)) {
-      return {
-        ok: false,
-        customHint: `Kiểm tra lại patchim của "${w}": đúng phải là "${expected}", không phải "${wrong}".`,
-      };
+  allowedEndings: string[],
+  requireTopic: boolean
+): { ok: boolean; customHint?: string; ungraded?: boolean } {
+  const sentences = text.normalize('NFC').trim().split(/[.!?。\n]+/).map((part) => part.trim()).filter(Boolean);
+  const supportedPrefix = /^(?:저는|제 이름은|저의 이름은)\s+/u;
+  const introductions: string[] = [];
+  const names: string[] = [];
+  const occupations: string[] = [];
+  for (const sentence of sentences) {
+    const ending = [...allowedEndings].sort((a, b) => b.length - a.length).find((candidate) => sentence.endsWith(candidate));
+    if (!ending) continue;
+    if (/^(저은|이름는|제 이름는)(\s|$)/u.test(sentence)) {
+      return { ok: false, customHint: 'Dùng 저는 hoặc 제 이름은 ở đầu câu.' };
     }
+    const phrase = sentence.slice(0, -ending.length).replace(supportedPrefix, '').trim();
+    const noun = phrase.split(/\s+/).at(-1);
+    if (!noun || !/^[가-힣]+$/u.test(noun)) continue;
+    if (requireTopic && !supportedPrefix.test(sentence)) continue;
+    const expected = attachParticle(noun, '이에요/예요');
+    if (noun + ending !== expected) {
+      return { ok: false, customHint: `Kiểm tra 받침. Dạng trong mẫu này là ${expected}.` };
+    }
+    if (/^(제 이름은|저의 이름은)\s/u.test(sentence)) names.push(phrase);
+    else introductions.push(phrase);
+    if (/(학생|선생님|회사원|교사|의사|간호사|개발자|엔지니어|요리사)$/u.test(phrase)) occupations.push(phrase);
   }
-
+  const name = names[0] ?? introductions.find((phrase) => !occupations.includes(phrase));
+  const occupation = occupations.find((phrase) => phrase !== name);
+  if (!occupation && introductions.length >= 2 && new Set(introductions).size >= 2 ||
+      names.length > 0 && introductions.some((phrase) => phrase !== names[0]) && !occupation) {
+    return { ok: false, ungraded: true };
+  }
+  if (!name || !occupation) {
+    return { ok: false, customHint: 'Mẫu luyện gồm hai ý riêng: tên của bạn và nghề nghiệp của bạn.' };
+  }
   return { ok: true };
+}
+
+export function nextLessonPhase(hasIntro: boolean, hasStory: boolean): 'intro' | 'story' | 'exercises' {
+  return hasIntro ? 'intro' : hasStory ? 'story' : 'exercises';
 }
 
 export function getExerciseCorrectSummary(ex: Exercise): string {
@@ -133,7 +112,7 @@ export function getExerciseCorrectSummary(ex: Exercise): string {
 export function checkExerciseCorrectness(
   ex: Exercise,
   submission: ExerciseSubmission
-): { isCorrect: boolean; customHint?: string } {
+): { isCorrect: boolean; customHint?: string; ungraded?: boolean } {
   switch (ex.type) {
     case 'hvpt_minimal_pair':
     case 'vocab_mcq':
@@ -173,7 +152,7 @@ export function checkExerciseCorrectness(
       };
     }
     case 'shadowing_speak':
-      return { isCorrect: submission.kind === 'shadowing_done' };
+      return { isCorrect: false };
     case 'guided_personal_output': {
       if (submission.kind !== 'text') return { isCorrect: false };
       const res = validateGuidedPersonalSentence(
@@ -181,7 +160,7 @@ export function checkExerciseCorrectness(
         ex.validationRules.mustIncludeAny,
         ex.validationRules.mustIncludeTopicParticle
       );
-      return { isCorrect: res.ok, customHint: res.customHint };
+      return { isCorrect: res.ok, customHint: res.customHint, ungraded: res.ungraded };
     }
   }
 }
@@ -200,6 +179,10 @@ export function evaluateExerciseSubmission(params: {
   responseTimeMs?: number;
 }): FeedbackEvaluation {
   const { exercise, submission, attemptNumber, forceReveal = false, responseTimeMs = 5000 } = params;
+  if (exercise.type === 'shadowing_speak') {
+    return { status: 'practice_completed', revealAnswer: false, requeueAtEnd: false,
+      explanation: 'Đã hoàn thành lượt luyện nhắc lại.' };
+  }
 
   if (forceReveal) {
     return {
@@ -213,6 +196,10 @@ export function evaluateExerciseSubmission(params: {
   }
 
   const check = checkExerciseCorrectness(exercise, submission);
+  if (check.ungraded) {
+    return { status: 'practice_completed', revealAnswer: false, requeueAtEnd: false,
+      explanation: 'Đã lưu lượt luyện. Mẫu chấm hiện tại chưa bao phủ cách giới thiệu này.' };
+  }
   if (check.isCorrect) {
     const wrongAttempts = attemptNumber === 1 ? 0 : 1;
     const grade = autoGradeAttempt({

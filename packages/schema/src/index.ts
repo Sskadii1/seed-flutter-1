@@ -260,7 +260,7 @@ export interface CurriculumRoadmap {
 
 export interface FsrsCardState {
   itemId: string;
-  itemType: 'vocab' | 'grammar' | 'phoneme';
+  itemType: 'vocab' | 'grammar' | 'phoneme' | 'hangul';
   label: string;
   meaningVi: string;
   unitId: string;
@@ -272,6 +272,9 @@ export interface FsrsCardState {
   lastReviewAt: number; // epoch ms
   dueAt: number;        // epoch ms
   lastElapsedDays: number;
+  schedulerPolicyVersion?: string;
+  parameterSet?: string;
+  reviewPhase?: 'learning' | 'relearning' | 'review';
 }
 
 export type ErrorCategory = '3way_stop' | 'vowel_pair' | 'batchim_nl' | 'particles' | 'general';
@@ -287,6 +290,8 @@ export interface AttemptLog {
   elapsedDays: number;
   wrongAttempts: number;
   createdAt: number;
+  provenance?: 'verified-evidence-v1';
+  outcome?: import('./learning-evidence').LearningOutcome;
 }
 
 export interface RetentionMetrics {
@@ -300,7 +305,7 @@ export interface RetentionMetrics {
 }
 
 // ---------------------------------------------------------------------------
-// Background Adaptive AI Types (BKT + Elo-IRT + ZPDES)
+// Adaptive learner profile and compatibility fields
 // ---------------------------------------------------------------------------
 
 export type KnowledgeComponentId =
@@ -315,7 +320,7 @@ export interface BktSkillState {
   labelVi: string;
   pKnown: number;      // P(L_t) in [0.01, 0.99]
   attempts: number;
-  recentDelta: number; // Empirical learning progress r_k = ΔP(L) for ZPDES
+  recentDelta: number; // Change in the preceding BKT estimate
 }
 
 export interface AdaptiveAiProfile {
@@ -325,6 +330,9 @@ export interface AdaptiveAiProfile {
   itemResponseCounts: Record<string, number>;
   skills: Record<KnowledgeComponentId, BktSkillState>;
   lastRecommendationVi: string;
+  evidenceModelVersion?: string;
+  evidenceSkills?: Record<string, { conceptId: string; skill: import('./learning-evidence').LearningSkill; pKnown: number; attempts: number; recentDelta: number; lastObservedAt: number }>;
+  evidenceElo?: Partial<Record<import('./learning-evidence').LearningSkill, { rating: number; responses: number; lastObservedAt: number }>>;
 }
 
 // ---------------------------------------------------------------------------
@@ -365,3 +373,4 @@ export const unit1Data = unit1Json as Unit1Content;
 
 export * from './wonder-board';
 export * from './seed-talk';
+export * from './learning-evidence';

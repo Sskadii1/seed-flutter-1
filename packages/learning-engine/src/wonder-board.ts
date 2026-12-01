@@ -1,6 +1,4 @@
 import {
-  AdaptiveAiProfile,
-  Exercise,
   WONDER_BOARD_THEMES,
   WonderAiMode,
   WonderAnnotation,
@@ -23,7 +21,6 @@ import {
   WonderThemeTokens,
 } from '@seed/schema';
 import { attachParticle, hasBatchim } from './hangul';
-import { updateAdaptiveAiProfile } from './adaptive-ai';
 
 // ---------------------------------------------------------------------------
 // 1. Geometry & Non-Destructive Layer 2 Ink Helpers
@@ -4272,80 +4269,6 @@ export function executeGestureQuery(params: {
       timestamp: Date.now(),
     },
   };
-}
-
-// ---------------------------------------------------------------------------
-// 7. Adaptive Learning Profile Bridge (Section 14)
-// ---------------------------------------------------------------------------
-
-export function applyWonderLearningEventsToProfile(
-  profile: AdaptiveAiProfile,
-  events: WonderLearningEvent[],
-  recordedEventKeys?: Set<string>
-): AdaptiveAiProfile {
-  let current = profile;
-  for (const evt of events) {
-    // Never penalize BKT/Elo from unconfirmed errors, exposure-only prompts, or uncertainty!
-    if (
-      !evt.confirmed ||
-      evt.eventType === 'recognition_uncertainty' ||
-      evt.evidenceKind === 'exposure'
-    ) {
-      continue;
-    }
-
-    const dedupeKey = evt.idempotencyKey ?? evt.eventId;
-    if (recordedEventKeys) {
-      if (recordedEventKeys.has(dedupeKey)) {
-        continue;
-      }
-      recordedEventKeys.add(dedupeKey);
-    }
-
-    const isPositive =
-      evt.eventType === 'self_correction_completed' ||
-      evt.eventType === 'successful_independent_usage' ||
-      evt.eventType === 'exercise_completed';
-
-    const grade: 1 | 2 | 3 | 4 =
-      evt.evidenceKind === 'copied_answer' || evt.evidenceKind === 'guided_self_correction'
-        ? 2
-        : isPositive
-          ? 3
-          : 2;
-    const wrongAttempts =
-      evt.evidenceKind === 'copied_answer'
-        ? 1
-        : isPositive
-          ? 0
-          : 1;
-
-    const syntheticExercise: Exercise = {
-      id: evt.conceptIds.includes('kc_morph_particles')
-        ? 'u1-l1-ex3'
-        : 'u1-l1-ex1',
-      stage: 3,
-      type: evt.conceptIds.includes('kc_morph_particles')
-        ? 'particle_contrast'
-        : 'guided_personal_output',
-      promptVi: 'Wonder Board',
-      promptHint: '',
-      explicitExplanation: '',
-      templateHint: '',
-      validationRules: {
-        mustIncludeAny: [evt.recognizedText],
-        mustIncludeTopicParticle: false,
-      },
-    } as Exercise;
-
-    current = updateAdaptiveAiProfile(
-      current,
-      syntheticExercise,
-      grade,
-      wrongAttempts
-    );
-  }
-  return current;
 }
 
 export function createEmptyWonderBoard(

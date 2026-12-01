@@ -1,28 +1,25 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
 import type {
-  Exercise,
-  FsrsGrade,
   TalkLearningEvent,
   TalkWonderBoardPayload,
   WonderLearningEvent,
 } from '@seed/schema';
 import {
-  applyTalkLearningEventsToProfile,
-  applyTalkReviewItemsToCards,
-  applyWonderLearningEventsToProfile,
+  boardObservation,
+  talkObservation,
   inferExerciseErrorCategory,
 } from '@seed/learning-engine';
 import { injectWebTypography } from './lib/typography';
 import {
   applyExerciseOutcome,
-  createInitialState,
   loadLearningState,
   markLessonCompleted,
-  runDemo30DaySimulation,
-  saveLearningState,
+  commitLearningObservation,
+  recordRankerDecision,
+  type ExerciseOutcomeInput,
   type SeedLearningState,
 } from './store/learningStore';
 import { GeometricBadge, type BadgeName } from './components/SeedArt';
@@ -53,6 +50,7 @@ export default function App() {
   const isWide = width >= 820;
   const [activeTab, setActiveTab] = useState<TabKey>('learn');
   const [state, setState] = useState<SeedLearningState>(() => loadLearningState());
+  const learnerRef = useRef(state);
   const [activeSession, setActiveSession] = useState<ActiveLessonSession | null>(null);
   const [bubbleDismissed, setBubbleDismissed] = useState(false);
   const [focusCoachingSeq, setFocusCoachingSeq] = useState(0);
@@ -71,39 +69,35 @@ export default function App() {
     injectWebTypography();
   }, []);
 
-  const handleRecordExercise = (params: {
-    exercise: Exercise;
-    grade: FsrsGrade;
-    wrongAttempts: number;
-  }): number => {
-    let earned = 0;
-    setState((prev) => {
-      const res = applyExerciseOutcome(prev, {
-        exercise: params.exercise,
-        grade: params.grade,
-        wrongAttempts: params.wrongAttempts,
+  const publishLearner = (next: SeedLearningState) => {
+    if (next === learnerRef.current) return;
+    learnerRef.current = next;
+    setState(next);
+  };
+
+  const withLearnerLock = async <Result,>(commit: () => Result): Promise<Result> => {
+    const locks = globalThis.navigator?.locks;
+    return locks ? locks.request('seed-learning-state-v1', () => commit()) : commit();
+  };
+
+  const handleRecordExercise = (params: Omit<ExerciseOutcomeInput, 'category'>) =>
+    withLearnerLock(() => {
+      const result = applyExerciseOutcome(learnerRef.current, {
+        ...params,
         category: inferExerciseErrorCategory(params.exercise),
       });
-      earned = res.xpEarned;
-      return res.nextState;
+      publishLearner(result.nextState);
+      return result.status === 'storage_error' || result.status === 'conflict' ? null : result.xpEarned;
     });
-    return earned;
+
+  const handleStartLesson = (next: ActiveLessonSession) => {
+    setActiveSession(next);
+    const decision = next.rankerDecision;
+    if (decision) void withLearnerLock(() => publishLearner(recordRankerDecision(learnerRef.current, decision)));
   };
 
   const handleFinishLesson = (lessonId: string) => {
-    setState((prev) => markLessonCompleted(prev, lessonId));
-    setBubbleDismissed(false);
-  };
-
-  const handleRunDemo = () => {
-    setState(runDemo30DaySimulation());
-    setBubbleDismissed(false);
-  };
-
-  const handleReset = () => {
-    const fresh = createInitialState();
-    saveLearningState(fresh);
-    setState(fresh);
+    void withLearnerLock(() => publishLearner(markLessonCompleted(learnerRef.current, lessonId)));
     setBubbleDismissed(false);
   };
 
@@ -118,44 +112,24 @@ export default function App() {
   };
 
   const handleRecordWonderEvents = (events: WonderLearningEvent[]) => {
-    const confirmed = events.filter((e) => e.confirmed);
-    if (confirmed.length === 0) return;
-    setState((prev) => {
-      const seenKeys = new Set(prev.recordedWonderEventKeys ?? []);
-      const nextProfile = applyWonderLearningEventsToProfile(
-        prev.aiProfile,
-        confirmed,
-        seenKeys
-      );
-      const nextState: SeedLearningState = {
-        ...prev,
-        aiProfile: nextProfile,
-        recordedWonderEventKeys: Array.from(seenKeys).slice(-300),
-      };
-      saveLearningState(nextState);
-      return nextState;
+    void withLearnerLock(() => {
+      let current = learnerRef.current;
+      for (const event of events) {
+        if (current.recordedWonderEventKeys?.includes(event.idempotencyKey ?? event.eventId)) continue;
+        current = commitLearningObservation(current, boardObservation(current.learnerScope!, event)).nextState;
+      }
+      publishLearner(current);
     });
   };
 
   const handleRecordTalkEvents = (events: TalkLearningEvent[]) => {
-    const confirmed = events.filter((e) => e.confirmed);
-    if (confirmed.length === 0) return;
-    setState((prev) => {
-      const seenKeys = new Set(prev.recordedTalkEventKeys ?? []);
-      const nextProfile = applyTalkLearningEventsToProfile(
-        prev.aiProfile,
-        confirmed,
-        seenKeys
-      );
-      const nextCards = applyTalkReviewItemsToCards(prev.cards, confirmed);
-      const nextState: SeedLearningState = {
-        ...prev,
-        cards: nextCards,
-        aiProfile: nextProfile,
-        recordedTalkEventKeys: Array.from(seenKeys).slice(-300),
-      };
-      saveLearningState(nextState);
-      return nextState;
+    void withLearnerLock(() => {
+      let current = learnerRef.current;
+      for (const event of events) {
+        if (current.recordedTalkEventKeys?.includes(event.idempotencyKey ?? event.eventId)) continue;
+        current = commitLearningObservation(current, talkObservation(current.learnerScope!, event)).nextState;
+      }
+      publishLearner(current);
     });
   };
 
@@ -301,7 +275,7 @@ export default function App() {
               )}
 
               {activeTab === 'learn' && (
-                <LearnMapScreen state={state} onStartSession={setActiveSession} />
+                <LearnMapScreen state={state} onStartSession={handleStartLesson} />
               )}
               {(activeTab === 'talk' || talkCallStatus.active) && (
                 <View
@@ -321,14 +295,12 @@ export default function App() {
                 </View>
               )}
               {activeTab === 'review' && (
-                <ReviewQueueScreen state={state} onStartSession={setActiveSession} />
+                <ReviewQueueScreen state={state} onStartSession={handleStartLesson} />
               )}
               {activeTab === 'dict' && <DictionaryScreen />}
               {activeTab === 'stats' && (
                 <RetentionDashboardScreen
                   state={state}
-                  onRunDemo30Days={handleRunDemo}
-                  onResetState={handleReset}
                 />
               )}
               {activeTab === 'chat' && (

@@ -44,6 +44,7 @@ import {
   findStrokesInPolygon,
   generateHandwrittenStrokesForText,
   generateScallopedCloudGeometry,
+  bindBoardEvidence,
   getWonderBoardAiModeLabel,
   mergeBoundingBoxes,
   orchestrateWonderTutor,
@@ -71,6 +72,7 @@ import {
   fetchWonderServerHealth,
   renderRegionInkCropDataUrl,
   requestWonderServerTutor,
+  resolveWonderAnnotationTarget,
   WonderServerHealth,
   WonderServerTutorAction,
 } from '../lib/wonderGateway';
@@ -1667,7 +1669,16 @@ export function WonderBoardScreen({
   const analysisAbortRef = useRef<AbortController | null>(null);
   const visionCacheRef = useRef<WonderRecognitionCache>(new WonderRecognitionCache(64));
   const privacyRef = useRef<WonderPrivacyConfig>(privacy);
-  privacyRef.current = privacy;
+  const isCloudAllowed = () => privacyRef.current.allowCloudAi;
+  const updatePrivacy = (next: WonderPrivacyConfig) => {
+    if (privacyRef.current.allowCloudAi && !next.allowCloudAi) {
+      analysisAbortRef.current?.abort();
+      visionCacheRef.current = new WonderRecognitionCache(64);
+    }
+    privacyRef.current = next;
+    setPrivacy(next);
+    saveWonderPrivacyConfig(next);
+  };
   const latestBoardRef = useRef<WonderBoardDocument>(board);
   latestBoardRef.current = board;
 
@@ -1906,6 +1917,7 @@ export function WonderBoardScreen({
       const resolvedProv = resolveProvider(apiCfg);
       const visionProvider = createBrowserVisionProvider({
         allowCloudAi: priv.allowCloudAi,
+        isCloudAllowed,
         gatewayUrl: priv.gatewayUrl,
         gatewayToken: priv.gatewayToken,
         sameOriginVisionReady: Boolean(serverHealthRef.current?.visionReady),
@@ -1929,7 +1941,7 @@ export function WonderBoardScreen({
       setRecognitionDiagnostics(perception.diagnostics);
       const recLatency = Math.max(1, Date.now() - tRecStart);
 
-      if (ac?.signal.aborted || latestBoardRef.current.revision !== targetRevision) {
+      if (ac?.signal.aborted || (latestBoardRef.current.id !== snapBoard.id || latestBoardRef.current.revision !== targetRevision)) {
         return;
       }
 
@@ -2000,7 +2012,7 @@ export function WonderBoardScreen({
 
       const aiLatency = Math.max(1, Date.now() - tAiStart);
 
-      if (ac?.signal.aborted || latestBoardRef.current.revision !== targetRevision) {
+      if (ac?.signal.aborted || (latestBoardRef.current.id !== snapBoard.id || latestBoardRef.current.revision !== targetRevision)) {
         return;
       }
 
@@ -2029,10 +2041,11 @@ export function WonderBoardScreen({
         return !coveredByTeachingCard;
       });
       const canCallServerTutor =
-        Boolean(serverHealthRef.current?.tutorReady) || Boolean(priv.gatewayUrl.trim());
+        isCloudAllowed() && (Boolean(serverHealthRef.current?.tutorReady) || Boolean(priv.gatewayUrl.trim()));
       if (canCallServerTutor && regionsNeedingServerTutor.length > 0) {
         serverTutorCalled = true;
         const serverTutor = await requestWonderServerTutor({
+          isCloudAllowed,
           regions: regionsNeedingServerTutor.map((r) => ({
             regionId: r.regionId,
             recognizedText: r.recognizedText,
@@ -2044,7 +2057,7 @@ export function WonderBoardScreen({
           gatewayToken: priv.gatewayToken,
           signal: ac?.signal,
         });
-        if (ac?.signal.aborted || latestBoardRef.current.revision !== targetRevision) {
+        if (ac?.signal.aborted || (latestBoardRef.current.id !== snapBoard.id || latestBoardRef.current.revision !== targetRevision)) {
           return;
         }
         const alreadyOccupied = [
@@ -2063,29 +2076,18 @@ export function WonderBoardScreen({
           )
           .slice(0, 6)
           .flatMap((act, idx) => {
-            const matchedRegion =
-              regionsNeedingServerTutor.find((r) => r.regionId === act.regionId) ??
-              regionsNeedingServerTutor.find((r) => r.recognizedText.includes(act.targetText)) ??
-              regionsNeedingServerTutor[0];
-            if (!matchedRegion) return [];
-            const matchedSpan =
-              matchedRegion.spans.find((sp) => sp.text.includes(act.targetText)) ??
-              matchedRegion.spans[0];
-            const targetBox = matchedSpan?.bbox ?? matchedRegion.bbox;
-            const targetStrokeIds =
-              matchedSpan?.strokeIds && matchedSpan.strokeIds.length > 0
-                ? matchedSpan.strokeIds
-                : matchedRegion.strokeIds;
+            const target = resolveWonderAnnotationTarget(regionsNeedingServerTutor, act, targetRevision);
+            if (!target) return [];
             return [
               buildAnnotationFromServerAction({
                 action: act,
                 boardId: effectiveBoard.id,
                 revision: targetRevision,
-                targetBox,
-                targetStrokeIds,
-                recognizedText: matchedRegion.recognizedText,
-                startIndex: matchedSpan?.startIndex ?? 0,
-                endIndex: matchedSpan?.endIndex ?? act.targetText.length,
+                targetBox: target.bbox,
+                targetStrokeIds: target.strokeIds,
+                recognizedText: target.region.recognizedText,
+                startIndex: target.startIndex,
+                endIndex: target.endIndex,
                 occupiedBoxes: alreadyOccupied,
                 theme,
                 idPrefix: 'srv_ann',
@@ -2096,7 +2098,8 @@ export function WonderBoardScreen({
       }
 
       if (tutorRes.newEvents.length > 0) {
-        onRecordLearningEvents(tutorRes.newEvents);
+        onRecordLearningEvents(tutorRes.newEvents.map((event) =>
+          bindBoardEvidence(event, regions, snapBoard.strokes, snapBoard.revision)));
       }
 
       updateActiveBoard((b) => {
@@ -2722,7 +2725,7 @@ export function WonderBoardScreen({
           );
 
     const canCallServerTutor =
-      Boolean(serverHealthRef.current?.tutorReady) || Boolean(privacyRef.current.gatewayUrl.trim());
+      isCloudAllowed() && (Boolean(serverHealthRef.current?.tutorReady) || Boolean(privacyRef.current.gatewayUrl.trim()));
     const serverIntent =
       intent === 'explain' ||
       intent === 'translate' ||
@@ -2732,8 +2735,13 @@ export function WonderBoardScreen({
         : null;
 
     if (canCallServerTutor && serverIntent && fallbackRegs.length > 0 && selStrokes.length > 0) {
+      analysisAbortRef.current?.abort();
+      const ac = new AbortController();
+      analysisAbortRef.current = ac;
       setTeacherState('ANALYZING');
       const serverTutor = await requestWonderServerTutor({
+        isCloudAllowed,
+        signal: ac.signal,
         regions: fallbackRegs.map((r) => ({
           regionId: r.regionId,
           recognizedText: r.recognizedText,
@@ -2744,11 +2752,15 @@ export function WonderBoardScreen({
         gatewayUrl: privacyRef.current.gatewayUrl,
         gatewayToken: privacyRef.current.gatewayToken,
       });
-      const act = serverTutor.actions.find(
-        (a) => a.type !== 'WAIT' && a.targetText.length > 0 && a.explanation.length > 0
-      );
-      if (act) {
-        const targetBox = mergeBoundingBoxes(selStrokes.map((s) => s.bbox));
+      if (ac.signal.aborted || !isCloudAllowed() || latestBoardRef.current.id !== snapBoard.id ||
+        latestBoardRef.current.revision !== snapBoard.revision) return;
+      const resolved = serverTutor.actions.flatMap((action) => {
+        if (action.type === 'WAIT' || !action.explanation?.trim()) return [];
+        const target = resolveWonderAnnotationTarget(fallbackRegs, action, snapBoard.revision);
+        return target && target.strokeIds.every((id) => selSet.has(id)) ? [{ action, target }] : [];
+      })[0];
+      if (resolved) {
+        const { action: act, target } = resolved;
         const occupiedBoxes = [
           ...snapBoard.strokes.filter((s) => !s.deleted).map((s) => s.bbox),
           ...filteredExisting.filter((a) => a.status === 'active').map((a) => a.note_geometry),
@@ -2758,11 +2770,11 @@ export function WonderBoardScreen({
           action: act,
           boardId: snapBoard.id,
           revision: snapBoard.revision,
-          targetBox,
-          targetStrokeIds: selectedStrokeIds,
-          recognizedText: fallbackRegs.map((r) => r.recognizedText).join(' '),
-          startIndex: 0,
-          endIndex: act.targetText.length,
+          targetBox: target.bbox,
+          targetStrokeIds: target.strokeIds,
+          recognizedText: target.region.recognizedText,
+          startIndex: target.startIndex,
+          endIndex: target.endIndex,
           occupiedBoxes,
           theme,
           idPrefix: `srv_gest_${intent}`,
@@ -3175,9 +3187,7 @@ export function WonderBoardScreen({
           gatewayUrl,
           gatewayToken,
         };
-        privacyRef.current = next;
-        setPrivacy(next);
-        saveWonderPrivacyConfig(next);
+        updatePrivacy(next);
       },
       confirmRegionText: (regionId: string, confirmedText: string) => {
         const cur = latestBoardRef.current;
@@ -3876,8 +3886,7 @@ export function WonderBoardScreen({
               value={privacy.gatewayUrl}
               onChangeText={(val) => {
                 const next = { ...privacy, gatewayUrl: val };
-                setPrivacy(next);
-                saveWonderPrivacyConfig(next);
+                updatePrivacy(next);
               }}
               placeholder="URL AI Gateway (vd: http://127.0.0.1:8787)"
               placeholderTextColor="#8C7A6B"
@@ -3886,12 +3895,11 @@ export function WonderBoardScreen({
               style={styles.toggleRow}
               onPress={() => {
                 const next = { ...privacy, allowCloudAi: !privacy.allowCloudAi };
-                setPrivacy(next);
-                saveWonderPrivacyConfig(next);
+                updatePrivacy(next);
               }}
             >
               <Text style={styles.toggleText}>
-                Cho phép gửi vùng chữ ra Cloud Vision (DEV-ONLY nếu không dùng Gateway):{' '}
+                Cho phép gửi chữ viết tới AI qua mạng:{' '}
                 {privacy.allowCloudAi ? 'Bật' : 'Tắt (chỉ cục bộ)'}
               </Text>
             </Pressable>

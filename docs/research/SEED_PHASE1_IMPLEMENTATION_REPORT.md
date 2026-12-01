@@ -1,0 +1,51 @@
+# SEED Phase 1 — Báo cáo triển khai
+
+Ngày 01/12/2026, Asia/Bangkok. Đối chiếu snapshot Phase 0 `00145009576473c11a774b8e8e85bba18968181e`. Tại thời điểm bắt đầu, HEAD trùng snapshot, không có tracked application diff và có bốn báo cáo Phase 0 chưa được track. Đã đọc cả bốn báo cáo và bản context gốc. Bản context được chép byte-for-byte vào thư mục nghiên cứu với SHA-256 `C74BC4E95B3CD7231D8CBB33F90947718A57E6479CE21B130870D85960B77DFB`.
+
+## Các thay đổi được nối vào điểm vào runtime
+
+- `App.tsx` chuyển Learn/Review, Wonder Board và Talk qua `commitLearningObservation`. BKT theo concept và skill, Elo theo skill với độ khó task dựa trên correctness nhị phân. Hệ thống lên lịch FSRS theo item và skill đã ghép. Đường projection Board/Talk tạo synthetic exercise IDs đã được loại khỏi engine.
+- `concept-catalogue.ts` quản lý target và alias của 24 task. `review-queue.ts` có due priority, workload cap và pending reasons. Learn mở phần dạy nếu chưa có kiến thức nền cần thiết. SEED Adaptive Ranker V1 lưu lý do và candidate set của các phiên thích ứng gần nhất.
+- `WonderBoardScreen.tsx` giữ canvas/ink và thêm chốt gateway trước gửi, hủy khi tắt cloud và yêu cầu grounding cùng revision. Talk giữ luồng PCM native Gemini. Captions giữa lượt chỉ cập nhật hiển thị, actions từ backend được lọc chung trước voice/UI. Acoustic assessment hiển thị unavailable nếu người dùng chưa cung cấp bản ghi phù hợp.
+- `LessonPlayerModal.tsx` đặt phần truyện trước câu hỏi. Shadowing kết thúc được và đi tiếp với receipt hoạt động. Guided self-introduction kiểm hai ý đối chiếu mẫu và hạ về luyện tập chưa chấm khi mục tiêu nằm ngoài rubric. Demo chạy trên state riêng của bảng thống kê.
+- Xem [hợp đồng evidence](SEED_PHASE1_EVIDENCE_CONTRACT.md), [migration](SEED_PHASE1_MIGRATION_REPORT.md) và [validation, kết quả trước/sau](SEED_PHASE1_VALIDATION_REPORT.md).
+
+## Cập nhật G01–G33
+
+`CORRECTLY_IMPLEMENTED` áp dụng trong phạm vi giải pháp kỹ thuật được ghi trong hàng. Nguồn R/T/S truy ngược đến [ma trận Phase 0](SEED_EVIDENCE_MATRIX.md). CA thử thật, provider live, native persistence và hiệu quả giáo dục có mức bằng chứng riêng trong báo cáo validation.
+
+| Gap | Phase 0 | Phase 1 | Tệp thay đổi hoặc nơi kiểm | Runtime path | Kiểm tra | Giới hạn | Nguồn | Việc tiếp |
+|---|---|---|---|---|---|---|---|---|
+| G01 | PARTIALLY_IMPLEMENTED | PARTIALLY_IMPLEMENTED | learning-evidence.ts · adaptive-ai.ts | Receipt → scoped BKT | T02/T11/T17 | Priors chưa hiệu chỉnh | R10 | Temporal holdout |
+| G02 | CORRECTLY_IMPLEMENTED | CORRECTLY_IMPLEMENTED | adaptive-ai.ts | computeBktStep tách q, posterior và transition | Positive path | No-forgetting, clamp SEED | R10 | Calibration theo skill |
+| G03 | PARTIALLY_IMPLEMENTED | PARTIALLY_IMPLEMENTED | learning-evidence.ts · learningStore.ts | Outcome nhị phân → skill Elo, task namespace | T02/T03/T17 | Difficulty local, cold defaults | R11 | Population calibration |
+| G04 | INCORRECTLY_IMPLEMENTED | NOT_IMPLEMENTED | adaptive-ai.ts · LearnMapScreen.tsx · docs/04 | Runtime SEED Adaptive Ranker V1 | T16 | ZPDES đầy đủ chưa triển khai | R12 | Bandit P2 có propensity |
+| G05 | PARTIALLY_IMPLEMENTED | PARTIALLY_IMPLEMENTED | adaptive-ai.ts · LessonPlayerModal.tsx | Prerequisites, intent, cold budget, scoped scaffold | T16 + positive path | Heuristic .85 chưa hiệu chỉnh | R12, R14, S01 | Offline comparison |
+| G06 | PARTIALLY_IMPLEMENTED | CORRECTLY_IMPLEMENTED | fsrs.ts · learningStore.ts | FSRS policy version, review steps và core 4.5 | T08/T23 | Workload và retention chưa đo | R04, R07, T01 | Longitudinal holdout |
+| G07 | CORRECTLY_IMPLEMENTED | CORRECTLY_IMPLEMENTED | fsrs.ts | R/interval có max + epoch | T23 | Cùng ngày theo elapsed, policy SEED | T01 | Giữ golden fixtures |
+| G08 | PARTIALLY_IMPLEMENTED | PARTIALLY_IMPLEMENTED | learningStore.ts · observation-adapters.ts · SeedTalkScreen.tsx | Shared receipts + namespaces lịch sử | T04/T19 | Chưa sync đa thiết bị, thiếu verified cross-modal history | R04, R05, R10 | Tổng hợp memory theo mục tiêu |
+| G09 | NOT_IMPLEMENTED | PARTIALLY_IMPLEMENTED | concept-catalogue.ts · adaptive-ai.ts | 24 task, aliases, quan hệ typed và prerequisites | T16/T17 | Phase 1 bao phủ Unit 0–1 | R10, R12, R34 | Mở catalog theo curriculum |
+| G10 | PARTIALLY_IMPLEMENTED | PARTIALLY_IMPLEMENTED | schema/learning-evidence.ts · learningStore.ts · App.tsx | Contract + snapshot receipt chung | T03/T04/T18/T19/T24 | Native persistence và adjudication chưa đủ | R05, R14, R16 | Verify legacy và data lifecycle |
+| G11 | INCORRECTLY_IMPLEMENTED | CORRECTLY_IMPLEMENTED | App.tsx · learningStore.ts · seed-talk-pedagogy.ts | Một commit trước projection, xóa updater FSRS Talk cũ | T03/T04/T18/T24 | Registry không thể phục hồi receipts lịch sử đã mất | R04, T01 | Theo dõi storage limits |
+| G12 | INCORRECTLY_IMPLEMENTED | CORRECTLY_IMPLEMENTED | learning-evidence.ts · observation-adapters.ts · seed-talk-pedagogy.ts · wonder-board.ts | Bỏ proxy. Rubric chính và scope trước credit | T02/T07/T11/T17 | Freeform thiếu target chỉ lưu history | R05, R10, R11, R16 | Thêm rubric độc lập đã thẩm định |
+| G13 | PARTIALLY_IMPLEMENTED | PARTIALLY_IMPLEMENTED | session.ts · LessonPlayerModal.tsx | Hai unit có intro → story → exercise | T22 + browser | Unit 2+ preview | R01, R05, R17, R25 | Mở unit theo pilot |
+| G14 | CORRECTLY_IMPLEMENTED | CORRECTLY_IMPLEMENTED | hangul.ts giữ nguyên · concept-catalogue.ts | Hangul task mapping và composer | T10 + engine.test.ts | Phạm vi bài hangul hiện có | R27, R30 | Giữ composer regression |
+| G15 | PARTIALLY_IMPLEMENTED | PARTIALLY_IMPLEMENTED | concept-catalogue.ts · ReviewQueueScreen.tsx | Hangul item riêng, Board demo hiện tại | T10/T16 | Chưa có trial viết nhớ và font mới | R27, R28, R30, R36 | Pilot Hangul recall |
+| G16 | PARTIALLY_IMPLEMENTED | PARTIALLY_IMPLEMENTED | concept-catalogue.ts · learningStore.ts | Tách form-to-meaning và meaning-to-form | T17/T20 | Ít task vocab đa ngữ cảnh | R03, R05, R09 | Mở collocation/rubric |
+| G17 | PARTIALLY_IMPLEMENTED | PARTIALLY_IMPLEMENTED | session.ts · concept-catalogue.ts | Hạn chế guided grading theo mẫu, typed grammar reviews | T08/T22 | Chưa có multi-reference GEC thật | R17, R21, R22, R34, R35 | Adjudicate learner sample |
+| G18 | PARTIALLY_IMPLEMENTED | PARTIALLY_IMPLEMENTED | ExerciseView.tsx · speech.ts · concept-catalogue.ts | Chỉ credit nghe khi cue TTS Hàn đã phát | T09 và browser Learn | TTS một voice không phải corpus HVPT | R26, R28–R32 | Pilot nhiều speaker |
+| G19 | INCORRECTLY_IMPLEMENTED | CORRECTLY_IMPLEMENTED | session.ts · ExerciseView.tsx · LessonPlayerModal.tsx | Shadowing → COMPLETION_ONLY, không thay model/cards | T01 + browser | Speaking assessment fixture-only | R05, R32, R33 | Capture consent trước đánh giá |
+| G20 | INCORRECTLY_IMPLEMENTED | CORRECTLY_IMPLEMENTED | review-queue.ts · ReviewQueueScreen.tsx · learningStore.ts | Queue typed, pending, cap và exact key | T08/T09/T10/T20 | Legacy thiếu skill có thể pending | R04, R07, T01 | Thêm recall task cho pending |
+| G21 | PARTIALLY_IMPLEMENTED | PARTIALLY_IMPLEMENTED | LearnMapScreen.tsx · adaptive-ai.ts · App.tsx | Intro cold-start, eligible ranker và decision logs | T16 | Chưa có multi-modal sequence thử nghiệm | R10–R14 | Pilot matched control |
+| G22 | PARTIALLY_IMPLEMENTED | PARTIALLY_IMPLEMENTED | WonderBoardScreen.tsx · wonderGateway.ts · observation-adapters.ts | Guard spatial binding, privacy, provenance | T11/T12/T13 + Board browser | GEC và multi-span phức tạp cần kiểm thêm | R20–R22, R34–R36 | Writer/spans benchmark |
+| G23 | NOT_VERIFIED | NOT_VERIFIED | wonder-benchmark-v3.ts giữ nguyên | Fixture phân tầng | Existing V3 | Real handwriting 0 mẫu | R36, T02–T04 | Corpus có quyền sử dụng |
+| G24 | PARTIALLY_IMPLEMENTED | PARTIALLY_IMPLEMENTED | talkTransport.ts · talk-evidence-boundary.ts · SeedTalkScreen.tsx | Gemini audio song song captions, explicit transcript final | T05/T06/T21 + Talk browser | Provider lifecycle và thiết bị thật chưa đo | R23, R24, R37, R39, R40 | Chạy phiên mic có quyền |
+| G25 | NOT_VERIFIED | NOT_VERIFIED | talkTransport.ts · scripts/verify-seed-talk-browser.mjs | Mock gateway và fake mic browser | Talk browser | Không đo p95 mic-to-speaker thật | R37–R40 | Instrument provider pilot |
+| G26 | PARTIALLY_IMPLEMENTED | PARTIALLY_IMPLEMENTED | talk-evidence-boundary.ts · talkTransport.ts · SeedTalkScreen.tsx | Voice/UI dùng cùng action đã qua gate | T21 + Talk browser | Chưa delivery timing/fading đầy đủ, không đánh dấu hint đã phát từ proposal | R14–R20, R34–R35 | Đo thực tế khi triển khai Phase 2 |
+| G27 | INCORRECTLY_IMPLEMENTED | CORRECTLY_IMPLEMENTED | SeedTalkScreen.tsx · talkTransport.ts | Không có bản ghi assessment → unavailable trước fetch | T15 | Acoustic assessment người thật chưa xác minh | R33, R38 | Nối capture có consent |
+| G28 | NOT_VERIFIED | NOT_VERIFIED | RetentionDashboardScreen.tsx · learningStore.ts | Tách observed và estimate, planned transfer giữ riêng | T01/T07/T11 | Chưa chạy nghiên cứu retention/transfer | R01–R05, R15, R16, R24 | Preregister pilot |
+| G29 | NOT_IMPLEMENTED | NOT_IMPLEMENTED | supabase.ts giữ nguyên · learningStore.ts | Local single key, browser lock | T18/T19 | Không có multi-device sync | R05, R10 | Identity/merge khi có yêu cầu |
+| G30 | INCORRECTLY_IMPLEMENTED | CORRECTLY_IMPLEMENTED | wonderGateway.ts · WonderBoardScreen.tsx | Ambient/gesture require exact region, span và revision | T12 | Bỏ action ambiguity, giữ ink | R34–R36 | Corpus GEC nhiều vùng |
+| G31 | INCORRECTLY_IMPLEMENTED | CORRECTLY_IMPLEMENTED | wonderGateway.ts · WonderBoardScreen.tsx | Local-only gate, abort in-flight, cache reset | T13 + Board browser | Không thu hồi nội dung đã gửi khi cloud từng bật | T02–T04 | Chạy matrix quyền riêng tư đa device |
+| G32 | INCORRECTLY_IMPLEMENTED | CORRECTLY_IMPLEMENTED | session.ts · LessonPlayerModal.tsx · ExerciseView.tsx | Input trước comprehension, rubric 2 ý hoặc ungraded | T22 + browser | Guided schema chỉ bao phủ mẫu định nghĩa | R05, R17, R35 | Rubric mở có người chấm |
+| G33 | INCORRECTLY_IMPLEMENTED | CORRECTLY_IMPLEMENTED | learningStore.ts · App.tsx · RetentionDashboardScreen.tsx | Demo biệt lập, snapshot learner giữ nguyên | T14 + browser | State demo cũ không phân giải tự động | R06, R10 | Giữ tách analytics |

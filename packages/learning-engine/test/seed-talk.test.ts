@@ -1,3 +1,4 @@
+import { commitLearningObservation, createInitialState } from '../../../apps/mobile/src/store/learningStore';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import test from 'node:test';
@@ -5,22 +6,19 @@ import { TalkPedagogicalActionSchema, TalkPronunciationResultSchema } from '@see
 import {
   TALK_VOICE_PERSONAS,
   analyzeUtterancePedagogy,
-  applyTalkLearningEventsToProfile,
-  applyTalkReviewItemsToCards,
+  talkObservation,
   arbitratePedagogicalActions,
   buildDeepSeekPedagogicalPrompt,
   buildSeedTalkVoicePrompt,
   buildTalkToWonderBoardPayload,
   classifyInterruptionSignal,
   createEmptyTalkLearningMemory,
-  createInitialAiProfile,
   createInitialTalkSessionState,
   detectSelfCorrection,
   evaluateTurnTakingReadiness,
   parseVoicePreferenceCommands,
   reduceTalkSessionState,
   resolveConversationReferent,
-  updateTalkLearningMemory,
 } from '../src/index';
 // @ts-ignore - runtime ESM import of gateway module
 import { createGatewayServer } from '../../../services/ai-gateway/server.mjs';
@@ -241,7 +239,7 @@ test('TALK-3 Pedagogy enforces Evidence Gates A/B/C, Zero Beginner, Self-Correct
   assert.equal(prefCmd.requestedWonderBoard, true);
 });
 
-test('TALK-4 Arbitration drops stale DeepSeek actions; BKT/Elo/FSRS & Learning Memory update idempotently', () => {
+test('TALK-4 Arbitration drops stale DeepSeek actions and records text observations without false mastery', () => {
   let session = createInitialTalkSessionState();
   session = reduceTalkSessionState(session, {
     type: 'START_CALL',
@@ -278,9 +276,8 @@ test('TALK-4 Arbitration drops stale DeepSeek actions; BKT/Elo/FSRS & Learning M
   assert.equal(arb.droppedStale.length, 1);
   assert.equal(arb.deliverNow.length, 0);
 
-  // Idempotent BKT/Elo/FSRS update ignoring recognition_uncertainty
-  const initialProfile = createInitialAiProfile();
-  const seen = new Set<string>();
+  // Both uncertain and text-only productions lack a verified assessment.
+  const initial = createInitialState();
   const events = [
     {
       eventId: 'e1',
@@ -310,17 +307,16 @@ test('TALK-4 Arbitration drops stale DeepSeek actions; BKT/Elo/FSRS & Learning M
       timestamp: 2000,
     },
   ];
-  const prof1 = applyTalkLearningEventsToProfile(initialProfile, events, seen);
-  const prof2 = applyTalkLearningEventsToProfile(prof1, events, seen);
-  assert.equal(prof1.totalResponses, 1);
-  assert.equal(prof2.totalResponses, 1); // idempotent!
-  assert.ok(prof1.skills.kc_morph_particles.pKnown > initialProfile.skills.kc_morph_particles.pKnown);
-
-  const cards = applyTalkReviewItemsToCards({}, events, 2000);
-  assert.ok(cards['g-obj-particle']);
-
-  const mem = updateTalkLearningMemory(createEmptyTalkLearningMemory(1000), events, 'cafe_ordering', 2000);
-  assert.ok(mem.masteredPhrases.includes('저는 커피를 마셔요.'));
+  const observations = events.map((event) => talkObservation(initial.learnerScope!, { ...event, finality: 'final' }));
+  const local = { getItem: () => null, setItem: () => {} };
+  const once = observations.reduce((state, observation) => commitLearningObservation(state, observation, local).nextState, initial);
+  const twice = commitLearningObservation(once, observations[1], local);
+  assert.equal(Object.keys(once.learningReceipts!).length, 2);
+  assert.equal(twice.status, 'duplicate');
+  assert.deepEqual(twice.nextState.aiProfile, initial.aiProfile);
+  assert.deepEqual(twice.nextState.cards, {});
+  const mem = createEmptyTalkLearningMemory(2000);
+  assert.deepEqual(mem.masteredPhrases, []);
 
   const wbPayload = buildTalkToWonderBoardPayload({
     action: staleAction,

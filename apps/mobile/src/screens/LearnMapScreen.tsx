@@ -8,7 +8,7 @@ import {
   View,
 } from 'react-native';
 import { roadmapData, unit0Data, unit1Data } from '@seed/schema';
-import { buildAdaptiveAiSession, computeRetentionTruth } from '@seed/learning-engine';
+import { selectAdaptivePractice, computeRetentionTruth } from '@seed/learning-engine';
 import { getEffectiveNow, type SeedLearningState } from '../store/learningStore';
 import { GeometricBadge, TactileButton } from '../components/SeedArt';
 import {
@@ -49,14 +49,29 @@ export function LearnMapScreen({ state, onStartSession }: LearnMapScreenProps) {
   const metrics = computeRetentionTruth(cards, [], now);
 
   const startSmartSession = () => {
-    const queue = buildAdaptiveAiSession(cards, state.aiProfile, now, 8);
+    const decision = selectAdaptivePractice({ cards: state.cards, profile: state.aiProfile,
+      completedLessonIds: state.completedLessonIds, now });
+    const next0 = unit0Data.lessons.find((lesson) => !state.completedLessonIds.includes(lesson.lessonId));
+    const next1 = unit1Data.lessons.find((lesson) => !state.completedLessonIds.includes(lesson.lessonId));
+    if (!decision.selections.some((selection) => selection.reason === 'due') && (next0 || next1)) {
+      if (next0) openUnit0Lesson(next0.order);
+      else if (next1) openUnit1Lesson(next1.order);
+      return;
+    }
+    if (decision.selections.length === 0) return;
     onStartSession({
       id: 'smart-daily',
-      title: 'Phiên học thích ứng AI',
-      subtitle: 'Tối ưu theo BKT + Elo-IRT (vùng 85%) + FSRS-4.5',
+      title: 'Phiên luyện tập thích ứng',
+      subtitle: 'Ưu tiên mục đã học cần ôn hoặc củng cố',
       explicitRules: [],
       vocabPreview: [],
-      exercises: queue,
+      exercises: decision.selections.map(({ task }) => task.exercise),
+      reviewCardKeys: Object.fromEntries(decision.selections.flatMap(({ task, reviewCardKey }) =>
+        reviewCardKey ? [[task.exercise.id, reviewCardKey]] : [])),
+      rankerDecision: { policyVersion: decision.policyVersion, intent: decision.intent,
+        eligibleIds: decision.eligibleIds, occurredAt: now,
+        selections: decision.selections.map(({ task, reason }) => ({ taskId: task.exercise.id, reason })) },
+      eligibleRemedialIds: decision.eligibleIds,
     });
   };
 
@@ -149,12 +164,12 @@ export function LearnMapScreen({ state, onStartSession }: LearnMapScreenProps) {
                 <Text style={styles.metricVal}>
                   {metrics.totalTrackedCards > 0 ? `${retentionPct}%` : '—'}
                 </Text>
-                <Text style={styles.metricLbl}>Độ nhớ</Text>
+                <Text style={styles.metricLbl}>Độ nhớ ước tính</Text>
               </View>
               <View style={styles.metricDivider} />
               <View style={styles.metricItem}>
-                <Text style={styles.metricVal}>{Math.round(state.aiProfile.eloRating)}</Text>
-                <Text style={styles.metricLbl}>Elo năng lực</Text>
+                <Text style={styles.metricVal}>{Object.keys(state.aiProfile.evidenceSkills ?? {}).length}</Text>
+                <Text style={styles.metricLbl}>Mục đã đánh giá</Text>
               </View>
               <View style={styles.metricDivider} />
               <View style={styles.metricItem}>

@@ -7,14 +7,8 @@ import {
   TalkPronunciationResult,
   TalkSessionState,
   TalkWonderBoardPayload,
-  type AdaptiveAiProfile,
-  type Exercise,
-  type FsrsCardState,
-  type KnowledgeComponentId,
 } from '@seed/schema';
 import { attachParticle, hasBatchim } from './hangul';
-import { updateAdaptiveAiProfile } from './adaptive-ai';
-import { initFsrsCard, reviewFsrsCard } from './fsrs';
 import { makeTalkId, parseVoicePreferenceCommands, resolveConversationReferent } from './seed-talk-state';
 
 // ---------------------------------------------------------------------------
@@ -816,140 +810,8 @@ export function arbitratePedagogicalActions(
 }
 
 // ---------------------------------------------------------------------------
-// Shared SEED Engine Integration (BKT + Elo-IRT + FSRS + Learning Memory)
+// Conversation memory and Board handoff
 // ---------------------------------------------------------------------------
-
-export function applyTalkLearningEventsToProfile(
-  profile: AdaptiveAiProfile,
-  events: TalkLearningEvent[],
-  recordedKeys?: Set<string>
-): AdaptiveAiProfile {
-  let current = profile;
-
-  for (const evt of events) {
-    // Never update mastery from uncertain recognition or unverified repetition
-    if (
-      !evt.confirmed ||
-      evt.kind === 'recognition_uncertainty' ||
-      evt.kind === 'repetition_after_demo'
-    ) {
-      continue;
-    }
-
-    const dedupeKey = evt.idempotencyKey || evt.eventId;
-    if (recordedKeys) {
-      if (recordedKeys.has(dedupeKey)) continue;
-      recordedKeys.add(dedupeKey);
-    }
-
-    const isPositive =
-      evt.kind === 'independent_correct_production' ||
-      evt.kind === 'self_correction' ||
-      evt.kind === 'successful_retry' ||
-      evt.kind === 'transfer_success';
-
-    const grade: 1 | 2 | 3 | 4 =
-      evt.kind === 'transfer_success'
-        ? 4
-        : isPositive
-          ? 3
-          : evt.kind === 'correct_with_hint'
-            ? 2
-            : 2;
-    const wrongAttempts = isPositive ? 0 : 1;
-
-    const kc: KnowledgeComponentId =
-      evt.kcId ??
-      (evt.conceptId.startsWith('g-')
-        ? 'kc_morph_particles'
-        : evt.conceptId.startsWith('p-')
-          ? 'kc_phonetics_3way'
-          : 'kc_productive_orthography');
-
-    const exId =
-      kc === 'kc_morph_particles'
-        ? 'u1-l1-ex3'
-        : kc === 'kc_phonetics_3way'
-          ? 'u0-l1-ex1'
-          : 'u1-l1-ex1';
-
-    const syntheticExercise = {
-      id: exId,
-      stage: 3 as const,
-      type:
-        kc === 'kc_morph_particles'
-          ? ('particle_contrast' as const)
-          : kc === 'kc_phonetics_3way'
-            ? ('hvpt_minimal_pair' as const)
-            : ('guided_personal_output' as const),
-      promptVi: 'SEED Talk',
-      promptHint: '',
-      explicitExplanation: '',
-      templateHint: '',
-      validationRules: {
-        mustIncludeAny: [evt.utteranceText],
-        mustIncludeTopicParticle: false,
-      },
-    } as Exercise;
-
-    current = updateAdaptiveAiProfile(current, syntheticExercise, grade, wrongAttempts);
-  }
-
-  return current;
-}
-
-export function applyTalkReviewItemsToCards(
-  cards: Record<string, FsrsCardState>,
-  events: TalkLearningEvent[],
-  now = Date.now()
-): Record<string, FsrsCardState> {
-  let nextCards = cards;
-  let mutated = false;
-
-  for (const evt of events) {
-    if (
-      !evt.confirmed ||
-      evt.kind === 'recognition_uncertainty' ||
-      evt.kind === 'repetition_after_demo'
-    ) {
-      continue;
-    }
-    if (!evt.conceptId || evt.conceptId === 'talk_self_repair') continue;
-
-    const grade: 1 | 2 | 3 | 4 =
-      evt.kind === 'confirmed_grammar_error' || evt.kind === 'confirmed_acoustic_difficulty'
-        ? 2
-        : evt.kind === 'transfer_success'
-          ? 4
-          : 3;
-
-    const existing = nextCards[evt.conceptId];
-    if (!mutated) {
-      nextCards = { ...cards };
-      mutated = true;
-    }
-
-    if (!existing) {
-      nextCards[evt.conceptId] = initFsrsCard({
-        itemId: evt.conceptId,
-        itemType: evt.conceptId.startsWith('p-')
-          ? 'phoneme'
-          : evt.conceptId.startsWith('g-')
-            ? 'grammar'
-            : 'vocab',
-        label: evt.expectedTarget ?? evt.utteranceText.slice(0, 40),
-        meaningVi: evt.evidenceReason.slice(0, 72),
-        unitId: 'talk',
-        grade,
-        now,
-      });
-    } else {
-      nextCards[evt.conceptId] = reviewFsrsCard(existing, grade, now);
-    }
-  }
-
-  return nextCards;
-}
 
 export function createEmptyTalkLearningMemory(now = Date.now()): TalkLearningMemory {
   return {
@@ -961,63 +823,6 @@ export function createEmptyTalkLearningMemory(now = Date.now()): TalkLearningMem
     recentTopics: [],
     totalCompletedCalls: 0,
     totalTalkMinutes: 0,
-    updatedAt: now,
-  };
-}
-
-export function updateTalkLearningMemory(
-  memory: TalkLearningMemory,
-  events: TalkLearningEvent[],
-  activeTopic?: string,
-  now = Date.now()
-): TalkLearningMemory {
-  const nextDiffs = { ...memory.recurringDifficulties };
-  const mastered = new Set(memory.masteredPhrases);
-
-  for (const evt of events) {
-    if (!evt.confirmed || evt.kind === 'recognition_uncertainty') continue;
-
-    if (evt.kind === 'confirmed_grammar_error' || evt.kind === 'confirmed_acoustic_difficulty') {
-      const prev = nextDiffs[evt.conceptId];
-      nextDiffs[evt.conceptId] = {
-        conceptId: evt.conceptId,
-        kcId: evt.kcId,
-        summaryVi: evt.evidenceReason,
-        occurrences: (prev?.occurrences ?? 0) + 1,
-        resolvedCount: prev?.resolvedCount ?? 0,
-        lastSeenAt: evt.timestamp,
-        exampleError: evt.utteranceText,
-        exampleCorrection: evt.expectedTarget,
-      };
-    } else if (
-      evt.kind === 'independent_correct_production' ||
-      evt.kind === 'self_correction' ||
-      evt.kind === 'successful_retry' ||
-      evt.kind === 'transfer_success'
-    ) {
-      if (nextDiffs[evt.conceptId]) {
-        nextDiffs[evt.conceptId] = {
-          ...nextDiffs[evt.conceptId],
-          resolvedCount: nextDiffs[evt.conceptId].resolvedCount + 1,
-          lastSeenAt: evt.timestamp,
-        };
-      }
-      if (evt.utteranceText.trim()) {
-        mastered.add(evt.utteranceText.trim());
-      }
-    }
-  }
-
-  const nextTopics =
-    activeTopic && activeTopic !== 'free_speech'
-      ? [activeTopic, ...memory.recentTopics.filter((t) => t !== activeTopic)].slice(0, 8)
-      : memory.recentTopics;
-
-  return {
-    ...memory,
-    masteredPhrases: Array.from(mastered).slice(-40),
-    recurringDifficulties: nextDiffs,
-    recentTopics: nextTopics,
     updatedAt: now,
   };
 }

@@ -9,6 +9,7 @@ import type {
 } from '@seed/schema';
 import { MS_PER_DAY, retrievability } from './fsrs';
 import { getAllExercises } from './session';
+import { TASKS, resolveReviewTask } from './concept-catalogue';
 
 const KC_LABELS: Record<KnowledgeComponentId, string> = {
   kc_phonetics_3way: 'Phụ âm 3 bậc (ㄱ/ㄲ/ㅋ)',
@@ -129,35 +130,28 @@ export function predictSuccessProbability(
  * Exact Bayesian Knowledge Tracing update (Corbett & Anderson, 1995;
  * Shen et al., IEEE TLT 2024).
  */
+export function computeBktStep(prior: number, correct: boolean, stage: MasteryStage) {
+  const { pGuess, pSlip, pTransit } = STAGE_BKT_PARAMS[stage];
+  const p = Math.min(0.99, Math.max(0.01, prior));
+  const predictedCorrect = p * (1 - pSlip) + (1 - p) * pGuess;
+  const posterior = correct
+    ? p * (1 - pSlip) / predictedCorrect
+    : p * pSlip / (1 - predictedCorrect);
+  const postLearning = Math.min(0.99, Math.max(0.01, posterior + (1 - posterior) * pTransit));
+  return { predictedCorrect, posterior, postLearning };
+}
+
 export function updateBktMastery(
   skill: BktSkillState,
   isFirstTryCorrect: boolean,
   stage: MasteryStage
 ): BktSkillState {
-  const { pGuess, pSlip, pTransit } = STAGE_BKT_PARAMS[stage];
-  const pPrior = Math.min(0.99, Math.max(0.01, skill.pKnown));
-
-  let pPosterior: number;
-  if (isFirstTryCorrect) {
-    const num = pPrior * (1 - pSlip);
-    const den = num + (1 - pPrior) * pGuess;
-    pPosterior = den > 0 ? num / den : pPrior;
-  } else {
-    const num = pPrior * pSlip;
-    const den = num + (1 - pPrior) * (1 - pGuess);
-    pPosterior = den > 0 ? num / den : pPrior;
-  }
-
-  const pNext = Math.min(
-    0.99,
-    Math.max(0.01, pPosterior + (1 - pPosterior) * pTransit)
-  );
-
+  const { postLearning } = computeBktStep(skill.pKnown, isFirstTryCorrect, stage);
   return {
     ...skill,
-    pKnown: pNext,
+    pKnown: postLearning,
     attempts: skill.attempts + 1,
-    recentDelta: pNext - skill.pKnown,
+    recentDelta: postLearning - skill.pKnown,
   };
 }
 
@@ -180,7 +174,7 @@ function buildDiagnosticSummary(
 }
 
 /**
- * Online cognitive update combining Pelanek Elo-IRT + BKT + ZPDES learning progress.
+ * Legacy simulation/compatibility entry point. Runtime uses verified observations.
  */
 export function updateAdaptiveAiProfile(
   profile: AdaptiveAiProfile,
@@ -191,13 +185,7 @@ export function updateAdaptiveAiProfile(
   const kcs = extractExerciseKCs(exercise);
   const isFirstTryCorrect = wrongAttempts === 0 && grade >= 3;
 
-  // Outcome score y in {0, 0.65 (self-repaired), 1.0}
-  const actualOutcome =
-    wrongAttempts === 0 && grade >= 3
-      ? 1.0
-      : grade === 2
-        ? 0.65
-        : 0.0;
+  const actualOutcome = Number(isFirstTryCorrect);
 
   const currentItemDiff =
     profile.itemDifficulties[exercise.id] ?? STAGE_BASE_ELO[exercise.stage];
@@ -238,8 +226,7 @@ export function updateAdaptiveAiProfile(
 }
 
 /**
- * Wilson et al. (Nature Communications, 2019) Eighty-Five Percent Rule score:
- * Peaks at 1.0 when predicted success probability is 0.85.
+ * Experimental SEED difficulty heuristic. Wilson et al. model binary classification learning.
  */
 export function optimalZone85Score(predictedProb: number): number {
   const diff = predictedProb - 0.85;
@@ -247,7 +234,7 @@ export function optimalZone85Score(predictedProb: number): number {
 }
 
 /**
- * Multi-objective ZPDES + FSRS-4.5 + BKT + 85% Rule exercise sequencer.
+ * Original deterministic scoring baseline for simulation and comparisons.
  */
 export function buildAdaptiveAiSession(
   cards: FsrsCardState[],
@@ -277,7 +264,7 @@ export function buildAdaptiveAiSession(
       }
     }
 
-    // 2. BKT skill deficit (1 - P(L_k)) & ZPDES empirical progress |r_k|
+    // 2. BKT skill deficit and last estimate change
     const kcs = extractExerciseKCs(ex);
     let maxDeficit = 0;
     let maxProgress = 0;
@@ -309,19 +296,24 @@ export function buildAdaptiveAiSession(
 }
 
 /**
- * ZPDES Mid-Lesson Remedial Scaffolding: when a learner fails an item (`grade = 1`),
+ * Deterministic remedial scaffolding: when a learner fails an item (`grade = 1`),
  * selects a lower-stage exercise sharing the same Knowledge Component closest to
  * the 85% success zone before re-testing the failed item.
  */
 export function selectRemedialExercise(
   failedExercise: Exercise,
-  aiProfile: AdaptiveAiProfile
+  aiProfile: AdaptiveAiProfile,
+  eligibleIds?: readonly string[]
 ): Exercise | null {
   const all = getAllExercises();
   const targetKCs = new Set(extractExerciseKCs(failedExercise));
 
   const candidates = all.filter((ex) => {
     if (ex.id === failedExercise.id) return false;
+    if (eligibleIds && !eligibleIds.includes(ex.id)) return false;
+    const task = TASKS.get(ex.id);
+    const failed = TASKS.get(failedExercise.id);
+    if (eligibleIds && (!task || task.requiresStoryInput || task.conceptId !== failed?.conceptId)) return false;
     if (ex.stage > failedExercise.stage) return false;
     const exKCs = extractExerciseKCs(ex);
     return exKCs.some((kc) => targetKCs.has(kc));
@@ -342,4 +334,52 @@ export function selectRemedialExercise(
   });
 
   return candidates[0] ?? null;
+}
+
+
+export const ADAPTIVE_RANKER_VERSION = 'seed-adaptive-ranker-v1';
+
+export function selectAdaptivePractice(params: {
+  cards: Record<string, FsrsCardState>;
+  profile: AdaptiveAiProfile;
+  completedLessonIds: readonly string[];
+  now: number;
+  maxItems?: number;
+  intent?: 'general' | 'listening';
+}) {
+  const { cards, profile, completedLessonIds, now, maxItems = 8, intent = 'general' } = params;
+  const completed = new Set(completedLessonIds);
+  const taught = new Set([...TASKS.values()].filter((task) => completed.has(task.lessonId)).map((task) => task.conceptId));
+  const eligible = [...TASKS.values()].filter((task) =>
+    task.evidenceEligible && !task.requiresStoryInput && completed.has(task.lessonId) &&
+    task.prerequisiteLessonIds.every((id) => completed.has(id)) &&
+    task.prerequisiteConceptIds.every((id) => taught.has(id)) &&
+    (intent === 'general' || task.skill === 'listening-discrimination' || task.skill === 'audio-to-writing')
+  );
+  const ordered = eligible.map((task) => {
+    const matched = Object.entries(cards)
+      .filter(([key, card]) => resolveReviewTask(card, key)?.exercise.id === task.exercise.id)
+      .sort(([keyA, a], [keyB, b]) => a.dueAt - b.dueAt || keyA.localeCompare(keyB))[0];
+    const card = matched?.[1];
+    const estimate = profile.evidenceSkills?.[JSON.stringify([task.conceptId, task.skill])];
+    const rating = profile.evidenceElo?.[task.skill]?.rating ?? 1000;
+    const difficulty = profile.itemDifficulties[`task:${task.exercise.id}`] ?? STAGE_BASE_ELO[task.exercise.stage];
+    const urgency = card ? 1 - retrievability((now - card.lastReviewAt) / MS_PER_DAY, card.stability) : 0.35;
+    const cold = !estimate;
+    const difficultyScore = optimalZone85Score(predictSuccessProbability(rating, difficulty));
+    const score = 0.35 * urgency + 0.30 * (1 - (estimate?.pKnown ?? 0.25)) +
+      0.25 * difficultyScore + 0.10 * Math.min(1, Math.max(0, estimate?.recentDelta ?? 0) * 4);
+    const reason = card && card.dueAt <= now ? 'due' : cold ? 'cold-skill' : 'reinforcement';
+    return { task, reason, score, cold, reviewCardKey: reason === 'due' ? matched?.[0] : undefined };
+  }).sort((a, b) => b.score - a.score || a.task.exercise.id.localeCompare(b.task.exercise.id));
+  const selections: typeof ordered = [];
+  let coldCount = 0;
+  for (const candidate of ordered) {
+    if (selections.length >= Math.max(0, maxItems)) break;
+    if (candidate.cold && coldCount >= 2) continue;
+    selections.push(candidate);
+    if (candidate.cold) coldCount += 1;
+  }
+  return { policyVersion: ADAPTIVE_RANKER_VERSION, intent,
+    eligibleIds: eligible.map((task) => task.exercise.id), selections };
 }

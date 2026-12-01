@@ -12,3 +12,9 @@ export * from './wonder-typography';
 export * from './seed-talk-prompts';
 export * from './seed-talk-state';
 export * from './seed-talk-pedagogy';
+
+export * from './concept-catalogue';
+export * from './learning-evidence';
+export * from './observation-adapters';
+export * from './review-queue';
+export * from './talk-evidence-boundary';

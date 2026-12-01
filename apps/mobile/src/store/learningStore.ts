@@ -5,6 +5,9 @@ import {
   type AttemptLog,
   type ErrorCategory,
   type Exercise,
+  LearningObservationSchema,
+  type LearningObservation,
+  type LearningOutcome,
   type FsrsCardState,
   type FsrsGrade,
 } from '@seed/schema';
@@ -17,6 +20,15 @@ import {
   nextInterval,
   reviewFsrsCard,
   updateAdaptiveAiProfile,
+  CONCEPTS,
+  TASKS,
+  LEARNING_POLICY_VERSION,
+  LESSON_RUBRIC_VERSION,
+  learningEligibility,
+  learningReceiptKey,
+  observationFingerprint,
+  projectVerifiedProfile,
+  resolveReviewTask,
 } from '@seed/learning-engine';
 
 export interface SeedLearningState {
@@ -29,11 +41,53 @@ export interface SeedLearningState {
   streakDays: number;
   simulatedNowOffsetDays: number;
   aiProfile: AdaptiveAiProfile;
+  evidenceVersion?: 1;
+  learnerScope?: string;
+  historicalIntegrity?: 'legacy-provenance-incomplete' | 'new';
+  learningReceipts?: Record<string, LearningReceipt>;
+  rankerHistory?: RankerDecision[];
   recordedWonderEventKeys?: string[];
   recordedTalkEventKeys?: string[];
 }
 
-const STORAGE_KEY = 'seed_korean_learning_state_v1';
+export const LEARNING_STORAGE_KEY = 'seed_korean_learning_state_v1';
+
+export interface RankerDecision {
+  policyVersion: string;
+  intent: 'general' | 'listening';
+  eligibleIds: string[];
+  selections: Array<{ taskId: string; reason: string }>;
+  occurredAt: number;
+}
+
+export function recordRankerDecision(prev: SeedLearningState, decision: RankerDecision, storage = getLearningStorage()) {
+  try {
+    const raw = storage?.getItem(LEARNING_STORAGE_KEY);
+    const current = raw ? decodeLearningState(raw) : prev;
+    const nextState = { ...current, rankerHistory: [...(current.rankerHistory ?? []).slice(-99), decision] };
+    storage?.setItem(LEARNING_STORAGE_KEY, JSON.stringify(nextState));
+    return nextState;
+  } catch {
+    return prev;
+  }
+}
+
+export interface LearningReceipt {
+  fingerprint: string;
+  outcome: LearningOutcome;
+  occurredAt: number;
+  projections: { history: boolean; bkt: boolean; elo: boolean; fsrs: boolean; memory: boolean; engagement: boolean };
+}
+
+type LearningStorage = Pick<Storage, 'getItem' | 'setItem'>;
+
+export function getLearningStorage(): LearningStorage | undefined {
+  try {
+    return globalThis.localStorage;
+  } catch {
+    return undefined;
+  }
+}
 
 function buildVocabLookup(): Map<string, { label: string; meaningVi: string; unitId: string }> {
   const map = new Map<string, { label: string; meaningVi: string; unitId: string }>();
@@ -76,38 +130,41 @@ export function createInitialState(): SeedLearningState {
     streakDays: 1,
     simulatedNowOffsetDays: 0,
     aiProfile: createInitialAiProfile(),
+    evidenceVersion: 1,
+    learnerScope: 'local-profile-v1',
+    historicalIntegrity: 'new',
+    learningReceipts: {},
     recordedWonderEventKeys: [],
     recordedTalkEventKeys: [],
   };
 }
 
-export function loadLearningState(): SeedLearningState {
-  if (typeof globalThis !== 'undefined' && 'localStorage' in globalThis) {
-    try {
-      const raw = globalThis.localStorage.getItem(STORAGE_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw) as Partial<SeedLearningState>;
-        return {
-          ...createInitialState(),
-          ...parsed,
-          aiProfile: parsed.aiProfile ?? createInitialAiProfile(),
-        };
-      }
-    } catch {
-      // ignore storage errors
-    }
+function decodeLearningState(raw: string): SeedLearningState {
+  const parsed = JSON.parse(raw) as Partial<SeedLearningState>;
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('Invalid learner snapshot');
+  if (parsed.evidenceVersion !== undefined && parsed.evidenceVersion !== 1) {
+    throw new Error('Unsupported learner snapshot version');
   }
-  return createInitialState();
+  if (parsed.evidenceVersion === 1 && (!parsed.learnerScope || !parsed.learningReceipts || !parsed.aiProfile)) {
+    throw new Error('Incomplete learner snapshot');
+  }
+  return {
+    ...createInitialState(),
+    ...parsed,
+    evidenceVersion: 1,
+    historicalIntegrity: parsed.historicalIntegrity ?? 'legacy-provenance-incomplete',
+    aiProfile: parsed.aiProfile ?? createInitialAiProfile(),
+  };
 }
 
-export function saveLearningState(state: SeedLearningState): void {
-  if (typeof globalThis !== 'undefined' && 'localStorage' in globalThis) {
-    try {
-      globalThis.localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-    } catch {
-      // ignore storage errors
-    }
+export function loadLearningState(storage = getLearningStorage()): SeedLearningState {
+  try {
+    const raw = storage?.getItem(LEARNING_STORAGE_KEY);
+    if (raw) return decodeLearningState(raw);
+  } catch {
+    // Leave unreadable bytes in place. Commits fail closed until storage is readable.
   }
+  return createInitialState();
 }
 
 export function getEffectiveNow(state: SeedLearningState): number {
@@ -122,99 +179,168 @@ function makeUuid(): string {
   });
 }
 
-export function applyExerciseOutcome(
-  prev: SeedLearningState,
-  params: {
-    exercise: Exercise;
-    grade: FsrsGrade;
-    wrongAttempts: number;
-    category: ErrorCategory;
-  }
-): { nextState: SeedLearningState; xpEarned: number } {
-  const now = getEffectiveNow(prev);
-  const { exercise, grade, wrongAttempts, category } = params;
-  const itemIds = [
-    ...(exercise.targetVocabIds ?? []),
-    ...(exercise.targetGrammarIds ?? []),
-  ];
-  if (itemIds.length === 0) {
-    itemIds.push(exercise.id);
-  }
-
-  const nextCards = { ...prev.cards };
-  let maxElapsedDays = 0;
-
-  for (const id of itemIds) {
-    const existing = nextCards[id];
-    if (!existing) {
-      const meta = ITEM_LOOKUP.get(id) ?? {
-        label: exercise.type,
-        meaningVi: exercise.promptVi.slice(0, 48),
-        unitId: exercise.id.startsWith('u0') ? 'unit-0' : 'unit-1',
-      };
-      nextCards[id] = initFsrsCard({
-        itemId: id,
-        itemType: id.startsWith('g-') ? 'grammar' : 'vocab',
-        label: meta.label,
-        meaningVi: meta.meaningVi,
-        unitId: meta.unitId,
-        grade,
-        now,
-      });
-    } else {
-      const elapsedDays = Math.max(0, (now - existing.lastReviewAt) / MS_PER_DAY);
-      maxElapsedDays = Math.max(maxElapsedDays, elapsedDays);
-      nextCards[id] = reviewFsrsCard(existing, grade, now);
-    }
-  }
-
-  const xpEarned = computeMemoryWeightedXp(exercise.stage, maxElapsedDays, grade);
-  const attempt: AttemptLog = {
-    clientAttemptId: makeUuid(),
-    exerciseId: exercise.id,
-    itemIds,
-    category,
-    stage: exercise.stage,
-    grade,
-    xpEarned,
-    elapsedDays: maxElapsedDays,
-    wrongAttempts,
-    createdAt: now,
-  };
-
-  const nextAiProfile = updateAdaptiveAiProfile(
-    prev.aiProfile ?? createInitialAiProfile(),
-    exercise,
-    grade,
-    wrongAttempts
-  );
-
-  const nextState: SeedLearningState = {
-    ...prev,
-    cards: nextCards,
-    attempts: [attempt, ...prev.attempts].slice(0, 300),
-    totalXp: prev.totalXp + xpEarned,
-    aiProfile: nextAiProfile,
-  };
-  saveLearningState(nextState);
-  return { nextState, xpEarned };
+export interface ExerciseOutcomeInput {
+  exercise: Exercise;
+  attemptId: string;
+  source: 'learn' | 'review';
+  sourceId: string;
+  outcome: LearningOutcome;
+  assistance: LearningObservation['assistance'];
+  firstObservedAt: number;
+  wrongAttempts: number;
+  category: ErrorCategory;
+  reviewCardKey?: string;
+  followupOutcome?: LearningOutcome;
 }
 
-export function markLessonCompleted(
+export type CommitResult = {
+  nextState: SeedLearningState;
+  xpEarned: number;
+  status: 'accepted' | 'duplicate' | 'conflict' | 'superseded' | 'ineligible' | 'storage_error';
+};
+
+export function commitLearningObservation(
   prev: SeedLearningState,
-  lessonId: string
-): SeedLearningState {
-  const alreadyCompleted = prev.completedLessonIds.includes(lessonId);
-  const nextState: SeedLearningState = {
-    ...prev,
-    completedLessonIds: alreadyCompleted
-      ? prev.completedLessonIds
-      : [...prev.completedLessonIds, lessonId],
-    lastCompletedLessonId: lessonId,
-    lessonCompletionSeq: (prev.lessonCompletionSeq ?? 0) + 1,
+  input: LearningObservation,
+  storage = getLearningStorage(),
+  attemptMeta?: Pick<ExerciseOutcomeInput, 'category' | 'wrongAttempts'>
+): CommitResult {
+  const o = LearningObservationSchema.safeParse(input);
+  if (!o.success || o.data.finality !== 'final' || o.data.consent !== 'local-learning-metadata') {
+    return { nextState: prev, xpEarned: 0, status: 'ineligible' };
+  }
+  const observation = o.data;
+  try {
+    const raw = storage?.getItem(LEARNING_STORAGE_KEY);
+    const persisted = raw ? decodeLearningState(raw) : prev;
+    const current = persisted;
+    const skip = (status: CommitResult['status']): CommitResult => ({ nextState: current, xpEarned: 0, status });
+    if (observation.learnerScope !== current.learnerScope) return skip('conflict');
+    const key = learningReceiptKey(observation);
+    const fingerprint = observationFingerprint(observation);
+    const prior = current.learningReceipts?.[key];
+    if (prior) {
+      if (prior.fingerprint === fingerprint) return skip('duplicate');
+      const previousRevision = JSON.parse(prior.fingerprint).revision as number;
+      return skip(observation.revision < previousRevision ? 'superseded' : 'conflict');
+    }
+    const eligibility = learningEligibility(observation);
+    const task = observation.taskId ? TASKS.get(observation.taskId) : undefined;
+    const cardKey = observation.itemId;
+    const card = cardKey ? current.cards[cardKey] : undefined;
+    const grade = observation.recallRating;
+    let cards = current.cards;
+    let xpEarned = 0;
+    let elapsedDays = 0;
+    if (eligibility.fsrs && task && cardKey && grade) {
+      const matches = card ? resolveReviewTask(card, cardKey)?.exercise.id === task.exercise.id
+        : cardKey === task.itemId;
+      if (matches && (!card || observation.occurredAt >= card.lastReviewAt)) {
+        const concept = CONCEPTS.get(task.conceptId)!;
+        const meta = ITEM_LOOKUP.get(task.conceptId);
+        elapsedDays = card ? (observation.occurredAt - card.lastReviewAt) / MS_PER_DAY : 0;
+        const nextCard = card ? reviewFsrsCard(card, grade, observation.occurredAt) : initFsrsCard({
+          itemId: cardKey,
+          itemType: concept.kind,
+          label: meta?.label ?? concept.label,
+          meaningVi: meta?.meaningVi ?? task.exercise.promptVi,
+          unitId: meta?.unitId ?? (task.exercise.id.startsWith('u0') ? 'unit-0' : 'unit-1'),
+          grade,
+          now: observation.occurredAt,
+        });
+        cards = { ...cards, [cardKey]: nextCard };
+        xpEarned = computeMemoryWeightedXp(task.exercise.stage, elapsedDays, grade);
+      }
+    }
+    const aiProfile = projectVerifiedProfile(current.aiProfile, observation);
+    const skillKey = JSON.stringify([observation.conceptId, observation.skill]);
+    const bkt = aiProfile.evidenceSkills?.[skillKey] !== current.aiProfile.evidenceSkills?.[skillKey];
+    const elo = aiProfile.evidenceElo !== current.aiProfile.evidenceElo;
+    const attempt: AttemptLog | null = task && attemptMeta && eligibility.correct !== null ? {
+      clientAttemptId: observation.attemptId,
+      exerciseId: task.exercise.id,
+      itemIds: cards !== current.cards && cardKey ? [cardKey] : [],
+      category: attemptMeta.category,
+      stage: task.exercise.stage,
+      grade: grade ?? (eligibility.correct ? 3 : 1),
+      xpEarned,
+      elapsedDays,
+      wrongAttempts: attemptMeta.wrongAttempts,
+      createdAt: observation.occurredAt,
+      provenance: 'verified-evidence-v1',
+      outcome: observation.outcome,
+    } : null;
+    const nextState: SeedLearningState = {
+      ...current,
+      cards,
+      aiProfile,
+      attempts: attempt ? [attempt, ...current.attempts] : current.attempts,
+      totalXp: current.totalXp + xpEarned,
+      learningReceipts: {
+        ...current.learningReceipts,
+        [key]: {
+          fingerprint, outcome: observation.outcome, occurredAt: observation.occurredAt,
+          projections: { history: eligibility.history, bkt, elo, fsrs: cards !== current.cards,
+            memory: eligibility.memory, engagement: eligibility.engagement },
+        },
+      },
+    };
+    storage?.setItem(LEARNING_STORAGE_KEY, JSON.stringify(nextState));
+    return { nextState, xpEarned, status: 'accepted' };
+  } catch {
+    return { nextState: prev, xpEarned: 0, status: 'storage_error' };
+  }
+}
+
+export function applyExerciseOutcome(
+  prev: SeedLearningState,
+  params: ExerciseOutcomeInput,
+  storage = getLearningStorage()
+): CommitResult {
+  const task = TASKS.get(params.exercise.id);
+  const independent = params.outcome === 'INDEPENDENT_SUCCESS' || params.outcome === 'INDEPENDENT_ERROR';
+  const taskBound = params.source === 'learn' || Boolean(params.reviewCardKey &&
+    prev.cards[params.reviewCardKey] &&
+    resolveReviewTask(prev.cards[params.reviewCardKey], params.reviewCardKey)?.exercise.id === task?.exercise.id);
+  const observation: LearningObservation = {
+    learnerScope: prev.learnerScope!, source: params.source, sourceId: params.sourceId,
+    attemptId: params.attemptId, revision: 0, finality: 'final',
+    conceptId: task?.conceptId ?? null, skill: task?.skill ?? null, taskId: task?.exercise.id ?? null,
+    itemId: taskBound ? params.reviewCardKey ?? task?.itemId ?? null : null,
+    assessment: task?.assessment ?? 'practice',
+    recognition: params.outcome === 'RECOGNITION_UNCERTAIN' ? 'uncertain' : 'not_applicable',
+    targetVerified: Boolean(task?.evidenceEligible && taskBound),
+    assistance: params.assistance, outcome: params.outcome,
+    provenance: task?.evidenceEligible ? 'curriculum-rubric' : 'activity',
+    rubricVersion: task?.evidenceEligible ? LESSON_RUBRIC_VERSION : null,
+    policyVersion: LEARNING_POLICY_VERSION, occurredAt: params.firstObservedAt,
+    consent: 'local-learning-metadata', retention: 'metadata-only', novelTask: false,
+    recallRating: independent && task?.itemId ? (params.outcome === 'INDEPENDENT_SUCCESS' ? 3 : 1) : null,
   };
-  saveLearningState(nextState);
-  return nextState;
+  const result = commitLearningObservation(prev, observation, storage, params);
+  if (!params.followupOutcome || (result.status !== 'accepted' && result.status !== 'duplicate')) return result;
+  const followup = commitLearningObservation(result.nextState, {
+    ...observation, attemptId: observation.attemptId + ':repair', recallRating: null,
+    outcome: params.followupOutcome, assistance: 'prompt',
+  }, storage);
+  return { ...result, nextState: followup.nextState, status: followup.status === 'storage_error' ? followup.status : result.status };
+}
+
+export function markLessonCompleted(prev: SeedLearningState, lessonId: string, storage = getLearningStorage()) {
+  try {
+    const raw = storage?.getItem(LEARNING_STORAGE_KEY);
+    const current = raw ? decodeLearningState(raw) : prev;
+    const nextState = {
+      ...current,
+      completedLessonIds: Array.from(new Set([...current.completedLessonIds, lessonId])),
+      lastCompletedLessonId: lessonId,
+      lessonCompletionSeq: (current.lessonCompletionSeq ?? 0) + 1,
+    };
+    storage?.setItem(LEARNING_STORAGE_KEY, JSON.stringify(nextState));
+    return nextState;
+  } catch {
+    return prev;
+  }
 }
 
 /**
@@ -316,6 +442,5 @@ export function runDemo30DaySimulation(): SeedLearningState {
     aiProfile,
     recordedTalkEventKeys: [],
   };
-  saveLearningState(state);
   return state;
 }
