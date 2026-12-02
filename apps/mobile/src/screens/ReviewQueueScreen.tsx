@@ -6,6 +6,7 @@ import {
   MS_PER_DAY,
   nextInterval,
   retrievability,
+  resolveReviewTask,
 } from '@seed/learning-engine';
 import { getEffectiveNow, type SeedLearningState } from '../store/learningStore';
 import { GeometricBadge, TactileButton } from '../components/SeedArt';
@@ -13,14 +14,17 @@ import type { ActiveLessonSession } from './LessonPlayerModal';
 
 interface ReviewQueueScreenProps {
   state: SeedLearningState;
+  pilot?: boolean;
   onStartSession: (session: ActiveLessonSession) => void;
 }
 
-export function ReviewQueueScreen({ state, onStartSession }: ReviewQueueScreenProps) {
+export function ReviewQueueScreen({ state, onStartSession, pilot = false }: ReviewQueueScreenProps) {
   const { width } = useWindowDimensions();
   const isPhone = width < 640;
   const now = getEffectiveNow(state);
-  const cards = Object.values(state.cards)
+  const reviewCards = pilot ? state.cards : Object.fromEntries(Object.entries(state.cards).filter(([key, card]) =>
+    resolveReviewTask(card, key) || !resolveReviewTask(card, key, true)));
+  const cards = Object.values(reviewCards)
     .map((card) => {
       const elapsedDays = Math.max(0, (now - card.lastReviewAt) / MS_PER_DAY);
       const r = retrievability(elapsedDays, card.stability);
@@ -28,7 +32,7 @@ export function ReviewQueueScreen({ state, onStartSession }: ReviewQueueScreenPr
     })
     .sort((a, b) => a.r - b.r);
 
-  const due = buildDueReviewQueue(state.cards, now);
+  const due = buildDueReviewQueue(reviewCards, now, 8, pilot);
   const listening = selectAdaptivePractice({ cards: state.cards, profile: state.aiProfile,
     completedLessonIds: state.completedLessonIds, now, intent: 'listening' });
 
@@ -56,6 +60,7 @@ export function ReviewQueueScreen({ state, onStartSession }: ReviewQueueScreenPr
       id: 'fsrs-due-review',
       title: 'Ôn tập đến hạn',
       subtitle: 'Các mục có bài ôn phù hợp',
+      curriculumPilot: pilot,
       explicitRules: [],
       vocabPreview: [],
       exercises: due.queue.map(({ task }) => task.exercise),
@@ -80,11 +85,13 @@ export function ReviewQueueScreen({ state, onStartSession }: ReviewQueueScreenPr
             label={`Ôn ${due.queue.length} mục`}
             variant="caramel"
             onPress={startDueReview}
+            disabled={Boolean(state.recovery)}
           />}
           {listening.selections.length > 0 && <TactileButton
             label="Luyện nghe đối chiếu"
             variant="sand"
             onPress={startHvptContrastDrill}
+            disabled={Boolean(state.recovery)}
           />}
         </View>
         {due.deferredCount > 0 && <Text style={styles.subtitle}>{due.deferredCount} mục chờ phiên tiếp theo</Text>}
@@ -98,9 +105,9 @@ export function ReviewQueueScreen({ state, onStartSession }: ReviewQueueScreenPr
 
       {cards.length === 0 ? (
         <View style={styles.emptyCard}>
-          <Text style={styles.emptyTitle}>Chưa có từ nào được lưu</Text>
+          <Text style={styles.emptyTitle}>{state.recovery ? 'Chưa đọc được thẻ ôn đã lưu' : 'Chưa có từ nào được lưu'}</Text>
           <Text style={styles.emptyBody}>
-            Hoàn thành bài đầu tiên để hệ thống bắt đầu lên lịch ôn.
+            {state.recovery ? 'Khôi phục hồ sơ để tiếp tục ôn tập.' : 'Hoàn thành bài đầu tiên để hệ thống bắt đầu lên lịch ôn.'}
           </Text>
         </View>
       ) : (

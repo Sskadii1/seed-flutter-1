@@ -12,6 +12,7 @@ import {
   HandwritingRecognitionProvider,
   ProviderRecognitionRequest,
   ProviderRecognitionResult,
+  mergeBoundingBoxes,
   validateVisionRecognitionPayload,
 } from '@seed/learning-engine';
 
@@ -31,6 +32,8 @@ export interface WonderServerHealth {
   ok: boolean;
   tutorReady: boolean;
   visionReady: boolean;
+  tutorModels?: Record<string, string | null>;
+  visionModels?: Record<string, string | null>;
   providers: {
     deepseek?: boolean;
     gemini?: boolean;
@@ -78,6 +81,8 @@ export async function fetchWonderServerHealth(
       ok: raw.ok,
       tutorReady: Boolean(raw.tutorReady),
       visionReady: Boolean(raw.visionReady),
+      tutorModels: raw.tutorModels,
+      visionModels: raw.visionModels,
       providers: raw.providers ?? {},
     };
   } catch {
@@ -136,7 +141,8 @@ export function renderObservationWindowSnapshot(
   if (!g.document || typeof g.document.createElement !== 'function') return null;
 
   const userOnly = regionStrokes.filter(
-    (s) => !s.deleted && s.provenance !== 'ai_teaching' && s.points.length >= 1
+    (s) => !s.deleted && s.provenance !== 'ai_teaching' && s.provenance !== 'rendering_fixture' &&
+      s.tool !== 'eraser_pixel' && s.points.length >= 1
   );
   if (userOnly.length === 0) return null;
 
@@ -145,16 +151,18 @@ export function renderObservationWindowSnapshot(
       ? Math.max(options.paddingPx, Math.round(Math.min(bbox.width, bbox.height) * 0.12))
       : Math.max(24, Math.round(Math.min(bbox.width, bbox.height) * 0.14));
 
-  const worldMinX = bbox.minX - pad;
-  const worldMinY = bbox.minY - pad;
-  const worldWidth = Math.max(48, bbox.width + pad * 2);
-  const worldHeight = Math.max(48, bbox.height + pad * 2);
+  const paddedWidth = Math.max(48, bbox.width + pad * 2);
+  const paddedHeight = Math.max(48, bbox.height + pad * 2);
   const isWideSentence = bbox.width > bbox.height * 2.2 || bbox.width > 700;
   const maxDim = options?.maxDimensionPx ?? (isWideSentence ? 1280 : 1024);
 
-  const scale = Math.min(2.4, maxDim / Math.max(worldWidth, worldHeight));
-  const pixelWidth = Math.max(96, Math.min(maxDim, Math.round(worldWidth * scale)));
-  const pixelHeight = Math.max(96, Math.min(maxDim, Math.round(worldHeight * scale)));
+  const scale = Math.min(2.4, maxDim / Math.max(paddedWidth, paddedHeight));
+  const pixelWidth = Math.max(96, Math.min(maxDim, Math.round(paddedWidth * scale)));
+  const pixelHeight = Math.max(96, Math.min(maxDim, Math.round(paddedHeight * scale)));
+  const worldWidth = pixelWidth / scale;
+  const worldHeight = pixelHeight / scale;
+  const worldMinX = (bbox.minX + bbox.maxX - worldWidth) / 2;
+  const worldMinY = (bbox.minY + bbox.maxY - worldHeight) / 2;
 
   const canvas = g.document.createElement('canvas');
   canvas.width = pixelWidth;
@@ -366,10 +374,19 @@ export function resolveWonderAnnotationTarget(
   );
   if (!region || !target || region.completeness !== 'complete') return null;
   if (target === region.recognizedText.trim() && region.strokeIds.length > 0) {
-    return { region, bbox: region.bbox, strokeIds: region.strokeIds, startIndex: 0, endIndex: region.recognizedText.length };
+    const startIndex = region.recognizedText.indexOf(target);
+    return { region, bbox: region.bbox, strokeIds: region.strokeIds, startIndex, endIndex: startIndex + target.length };
   }
   const start = region.recognizedText.indexOf(target);
   if (start < 0 || region.recognizedText.indexOf(target, start + 1) >= 0) return null;
+  if (region.textObjectId) {
+    const end = start + target.length;
+    const characters = region.characterSpans.filter((span) => span.startIndex >= start && span.endIndex <= end);
+    if (characters.map((span) => span.text).join('') !== target.replace(/\s+/gu, '')) return null;
+    const strokeIds = [...new Set(characters.flatMap((span) => span.strokeIds))];
+    if (!strokeIds.length || strokeIds.some((id) => !region.strokeIds.includes(id))) return null;
+    return { region, bbox: mergeBoundingBoxes(characters.map((span) => span.bbox)), strokeIds, startIndex: start, endIndex: end };
+  }
   const spans = region.spans.filter((span) =>
     span.startIndex <= start && span.endIndex >= start + target.length &&
     span.strokeIds.length > 0 && span.strokeIds.every((id) => region.strokeIds.includes(id))
@@ -401,6 +418,10 @@ export async function requestWonderServerTutor(params: {
   gatewayUrl?: string;
   gatewayToken?: string;
   signal?: AbortSignal;
+  envelope?: Readonly<{
+    sessionId: string; requestId: string; regionId: string; contentRevision: number;
+    recognitionRevision: number; languageMode: string; sourceHash: number; providerConfigured: string;
+  }>;
 }): Promise<{ actions: WonderServerTutorAction[]; providerId: string }> {
   const gFetch = (globalThis as unknown as { fetch?: typeof fetch }).fetch;
   if (!params.isCloudAllowed() || params.signal?.aborted || typeof gFetch !== 'function' || params.regions.length === 0) {
@@ -433,6 +454,7 @@ export async function requestWonderServerTutor(params: {
         revision: params.revision ?? 0,
         conversationMemory: (params.conversationMemory ?? []).slice(-6),
         stream: Boolean(params.stream),
+        envelope: params.envelope,
       }),
     });
     const ct = resp.headers?.get?.('content-type') || '';
@@ -597,6 +619,7 @@ export function createBrowserVisionProvider(
             rawTranscription: valid.raw_transcription ?? valid.rawTranscription ?? valid.recognizedText,
             normalizedCandidate: valid.normalizedCandidate,
             uncertainty: valid.estimated_uncertainty ?? valid.uncertainty,
+            uncertainCharacterOffsets: valid.uncertain_character_offsets,
             completenessEvidence: valid.completenessEvidence,
             revision: valid.revision,
             contentType: valid.content_type,
@@ -686,6 +709,7 @@ export function createBrowserVisionProvider(
           rawTranscription: valid.raw_transcription ?? valid.rawTranscription ?? valid.recognizedText,
           normalizedCandidate: valid.normalizedCandidate,
           uncertainty: valid.estimated_uncertainty ?? valid.uncertainty,
+          uncertainCharacterOffsets: valid.uncertain_character_offsets,
           completenessEvidence: valid.completenessEvidence,
           revision: valid.revision,
           contentType: valid.content_type,

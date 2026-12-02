@@ -3,6 +3,7 @@ import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-nati
 import { SafeAreaView } from 'react-native-safe-area-context';
 import type {
   AdaptiveAiProfile,
+  AdaptivePractice,
   DialogueLine,
   Exercise,
   ExplicitRule,
@@ -10,10 +11,14 @@ import type {
   GrammarPoint,
   VocabItem,
 } from '@seed/schema';
-import { nextLessonPhase, selectRemedialExercise } from '@seed/learning-engine';
+import {
+  getAdaptivePractice, nextLessonPhase, pedagogicalKnowledge, selectRemedialExercise,
+} from '@seed/learning-engine';
 import { ExerciseView, type ExerciseCompletion } from '../components/ExerciseView';
+import { AdaptiveFormPractice } from '../components/AdaptiveFormPractice';
 import { RuleCard } from '../components/RuleCard';
 import { GeometricBadge, TactileButton } from '../components/SeedArt';
+import { SoundPreview } from '../components/SoundPreview';
 import { speakKorean } from '../lib/speech';
 import type { ExerciseOutcomeInput, RankerDecision } from '../store/learningStore';
 
@@ -34,22 +39,40 @@ export interface ActiveLessonSession {
   reviewCardKeys?: Record<string, string>;
   eligibleRemedialIds?: string[];
   rankerDecision?: RankerDecision;
+  curriculumPilot?: boolean;
+  checkpoint?: boolean;
+  soundPreviewIds?: readonly string[];
+  practiceOnly?: boolean;
 }
 
 interface LessonPlayerModalProps {
   session: ActiveLessonSession | null;
   aiProfile: AdaptiveAiProfile;
+  learnerScope: string;
+  completedLessonIds: readonly string[];
+  canOpenTransfer: (transferId: string) => boolean;
+  onOpenTransfer: (taskId: string, attemptId: string, sourceId: string) => Promise<boolean>;
+  onCurriculumPractice: (modality: 'board' | 'talk', practice: AdaptivePractice, sourceSessionId: string) => void;
   onClose: () => void;
   onRecordExercise: (params: Omit<ExerciseOutcomeInput, 'category'>) => Promise<number | null>;
   onFinishLesson: (lessonId: string) => void;
+  onHangulBoard: (sessionId: string) => void;
+  onReview: () => void;
 }
 
 export function LessonPlayerModal({
   session,
   aiProfile,
+  learnerScope,
+  completedLessonIds,
+  canOpenTransfer,
+  onOpenTransfer,
+  onCurriculumPractice,
   onClose,
   onRecordExercise,
   onFinishLesson,
+  onHangulBoard,
+  onReview,
 }: LessonPlayerModalProps) {
   const [phase, setPhase] = useState<'intro' | 'exercises' | 'story' | 'done'>('intro');
   const [queue, setQueue] = useState<Exercise[]>([]);
@@ -68,7 +91,7 @@ export function LessonPlayerModal({
 
   React.useEffect(() => {
     if (session) {
-      const hasIntro = session.explicitRules.length > 0 || session.vocabPreview.length > 0;
+      const hasIntro = session.explicitRules.length > 0 || session.vocabPreview.length > 0 || Boolean(session.soundPreviewIds?.length);
       setPhase(nextLessonPhase(hasIntro, Boolean(session.dialogue || session.microStory)));
       setInstanceId(globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`);
       completedIndices.current.clear();
@@ -87,6 +110,13 @@ export function LessonPlayerModal({
   if (!session) return null;
 
   const currentExercise = queue[idx];
+  const practice = getAdaptivePractice(currentExercise?.id, session.curriculumPilot);
+  const practiceSource = practice ? {
+    learnerScope, sessionId: instanceId, sourceId: `${instanceId}:${idx}`, revision: 0,
+    conceptId: practice.conceptId, skill: practice.skill, taskId: practice.taskId,
+    topic: practice.conceptId, rubricVersion: practice.rubricVersion,
+  } : null;
+  const handoffPractice = session.exercises.map((exercise) => getAdaptivePractice(exercise.id, session.curriculumPilot)).find(Boolean);
   const progressPct = Math.round(((idx + 1) / Math.max(1, queue.length)) * 100);
 
   const handleExerciseComplete = async (res: ExerciseCompletion) => {
@@ -102,7 +132,7 @@ export function LessonPlayerModal({
       reviewCardKey: session.reviewCardKeys?.[currentExercise.id],
       ...res,
       outcome,
-      assistance: repeated ? 'model' : 'none',
+      assistance: repeated ? 'model' : res.assistance ?? 'none',
     });
     if (activeSessionRef.current !== session) return;
     pendingIndices.current.delete(idx);
@@ -120,7 +150,7 @@ export function LessonPlayerModal({
     }
 
     let nextQueue = queue;
-    if (res.requeueAtEnd && !session.reviewCardKeys?.[currentExercise.id] && queue.length < session.exercises.length + 4) {
+    if (res.requeueAtEnd && !session.checkpoint && !session.reviewCardKeys?.[currentExercise.id] && queue.length < session.exercises.length + 4) {
       // Offer a scoped scaffold and retry after the lesson's remaining tasks.
       if (remedialCount < 2) {
         const scaffold = selectRemedialExercise(currentExercise, aiProfile, session.eligibleRemedialIds ?? session.exercises.map((ex) => ex.id));
@@ -139,7 +169,7 @@ export function LessonPlayerModal({
     if (idx + 1 < nextQueue.length) {
       setIdx(idx + 1);
     } else {
-      if (!session.reviewCardKeys && session.id !== 'smart-daily' && session.id !== 'interleaved-drill') onFinishLesson(session.id);
+      if (!session.practiceOnly && !session.checkpoint && !session.reviewCardKeys && session.id !== 'smart-daily' && session.id !== 'interleaved-drill') onFinishLesson(session.id);
       setPhase('done');
     }
   };
@@ -182,12 +212,12 @@ export function LessonPlayerModal({
 
               {session.vocabPreview.length > 0 && (
                 <View style={styles.vocabBox}>
-                  <Text style={styles.vocabHeader}>Từ vựng mới (chạm để nghe)</Text>
+                  <Text style={styles.vocabHeader}>{session.curriculumPilot ? 'Từ vựng mới' : 'Từ vựng mới (chạm để nghe)'}</Text>
                   {session.vocabPreview.map((v, vIdx) => (
                     <Pressable
                       key={v.id}
                       style={[styles.vocabRow, vIdx === 0 && styles.vocabRowFirst]}
-                      onPress={() => speakKorean(v.hangul)}
+                      onPress={session.curriculumPilot ? undefined : () => speakKorean(v.hangul)}
                     >
                       <View style={styles.vocabTop}>
                         <Text style={styles.vocabKo}>{v.hangul}</Text>
@@ -204,6 +234,7 @@ export function LessonPlayerModal({
                 </View>
               )}
 
+              {session.soundPreviewIds && <SoundPreview stimulusIds={session.soundPreviewIds} />}
               <TactileButton
                 label="Bắt đầu luyện tập"
                 variant="caramel"
@@ -218,8 +249,18 @@ export function LessonPlayerModal({
                 Câu {idx + 1} / {queue.length}
               </Text>
               {saveFailed && <Text>Chưa lưu được lượt học. Hãy thử tiếp tục lại.</Text>}
-              <ExerciseView key={`${instanceId}:${idx}`} attemptId={`${instanceId}:${idx}`}
-                exercise={currentExercise} onComplete={handleExerciseComplete} />
+              {practice && practiceSource ? <AdaptiveFormPractice key={practiceSource.sourceId} source={practiceSource}
+                practice={practice} review={Boolean(session.reviewCardKeys?.[currentExercise.id])}
+                knowledge={pedagogicalKnowledge(aiProfile, practiceSource,
+                  completedLessonIds.includes(practice.lessonId) || completedLessonIds.includes(session.id) ||
+                  Boolean(session.reviewCardKeys?.[currentExercise.id]) ||
+                  (session.id === practice.lessonId && session.explicitRules.length > 0))}
+                transferAvailable={canOpenTransfer(practice.transfer.id)}
+                onOpenTransfer={() => onOpenTransfer(practice.taskId, practiceSource.sourceId, session.id)}
+                onComplete={handleExerciseComplete} /> :
+                <ExerciseView key={`${instanceId}:${idx}`} attemptId={`${instanceId}:${idx}`}
+                  exercise={currentExercise} assessmentOnly={session.checkpoint}
+                  curriculumPilot={session.curriculumPilot} onComplete={handleExerciseComplete} />}
             </View>
           )}
 
@@ -282,6 +323,18 @@ export function LessonPlayerModal({
                   <Text style={styles.summaryLbl}>Đúng lần đầu</Text>
                 </View>
               </View>
+              {!session.reviewCardKeys && handoffPractice && (
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+                  <TactileButton label={`Viết với ${handoffPractice.grammar.form}`} variant="sand" onPress={() => onCurriculumPractice('board', handoffPractice, instanceId)} />
+                  <TactileButton label={`Nói với ${handoffPractice.grammar.form}`} variant="sand" onPress={() => onCurriculumPractice('talk', handoffPractice, instanceId)} />
+                </View>
+              )}
+              {session.curriculumPilot && (session.id === 'u0-l1' || session.practiceOnly) &&
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+                  {session.id === 'u0-l1' &&
+                    <TactileButton label="Thử viết Hangul trên Board" variant="sand" onPress={() => onHangulBoard(instanceId)} />}
+                  <TactileButton label="Xem lịch ôn" variant="outline" onPress={onReview} />
+                </View>}
               <TactileButton
                 label="Về lộ trình"
                 variant="caramel"

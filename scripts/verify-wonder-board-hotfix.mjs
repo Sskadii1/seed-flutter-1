@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
 const DIST_DIR = path.join(ROOT, 'apps', 'mobile', 'dist-web');
-const EVIDENCE_DIR = path.join(ROOT, 'docs', 'visual-evidence-hotfix');
+const EVIDENCE_DIR = process.env.SEED_TEST_EVIDENCE_DIR ?? path.join(ROOT, 'docs', 'visual-evidence-hotfix');
 const CHROME_PATH = 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe';
 
 const MIME = {
@@ -323,15 +323,34 @@ async function main() {
           const p = document.querySelector('[data-testid^="cloud-path-"]');
           const corr = document.querySelector('[data-testid^="chalk-corr-"]');
           const expl = document.querySelector('[data-testid^="chalk-expl-"]');
+          const matrix = expl?.getScreenCTM();
+          const explSize = expl ? Number(expl.getAttribute('font-size')) : 0;
+          const rect = expl?.getBoundingClientRect();
+          const worldBox = expl?.getBBox();
+          const canvas = document.querySelector('[data-testid="wonder-canvas"]')?.getBoundingClientRect();
           return {
             strokeWidth: p ? Number(p.getAttribute('stroke-width')) : 0,
             corrSize: corr ? Number(corr.getAttribute('font-size')) : 0,
-            explSize: expl ? Number(expl.getAttribute('font-size')) : 0,
+            explSize,
+            explScreenSize: matrix ? explSize * Math.hypot(matrix.c, matrix.d) : null,
+            devicePixelRatio: window.devicePixelRatio,
+            explWorldBox: worldBox ? { width: worldBox.width, height: worldBox.height } : null,
+            explScreenBox: rect ? { width: rect.width, height: rect.height } : null,
+            explOutsideCanvas: rect && canvas ? rect.left < canvas.left || rect.top < canvas.top ||
+              rect.right > canvas.right || rect.bottom > canvas.bottom : null,
           };
         })()`
       );
       assert.ok(metrics.strokeWidth >= 2.5, `Zoom ${z}: cloud strokeWidth=${metrics.strokeWidth}`);
       assert.ok(metrics.corrSize >= 20, `Zoom ${z}: corrSize=${metrics.corrSize}`);
+      if (metrics.explSize < 15) {
+        const placements = await evalJs(cdp, `(() => {
+          const w = window.__WONDER_BOARD_TEST__;
+          const b = w.getState().board;
+          return { viewport: b.viewport, targets: b.annotations.map(a => [a.annotation_id, a.target_geometry]), layouts: w.getMeasuredLayouts() };
+        })()`);
+        console.log('WONDER_HOTFIX_EXPLANATION_SIZE', JSON.stringify({ zoom: z, ...metrics, placements }));
+      }
       assert.ok(metrics.explSize >= 15, `Zoom ${z}: explSize=${metrics.explSize}`);
       trace.zooms.push({ zoom: z, ...metrics });
       await checkDomZeroCollisions(cdp, `Zoom ${z}`);

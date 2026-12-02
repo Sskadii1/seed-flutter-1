@@ -6,6 +6,16 @@ import {
   type ErrorCategory,
   type Exercise,
   LearningObservationSchema,
+  LearningSnapshotFields,
+  PersistedAttemptSchema,
+  PersistedEvidenceSkillSchema,
+  PersistedFsrsCardSchema,
+  PersistedLearningReceiptSchema,
+  PersistedLegacySkillSchema,
+  PersistedProfileSchema,
+  PersistedRankerDecisionSchema,
+  PersistedSkillEloSchema,
+  LearningSkillSchema,
   type LearningObservation,
   type LearningOutcome,
   type FsrsCardState,
@@ -22,6 +32,16 @@ import {
   updateAdaptiveAiProfile,
   CONCEPTS,
   TASKS,
+  TOPIC_TRANSFER,
+  getAdaptivePractice,
+  getCurriculumTask,
+  getCurriculumTransfer,
+  matchesCurriculumForm,
+  curriculumPilot,
+  getCheckpointForm,
+  getPilotLessonForTask,
+  isCurriculumAvailable,
+  meetsLessonPrerequisites,
   LEARNING_POLICY_VERSION,
   LESSON_RUBRIC_VERSION,
   learningEligibility,
@@ -32,6 +52,7 @@ import {
 } from '@seed/learning-engine';
 
 export interface SeedLearningState {
+  recovery?: { status: 'degraded' | 'recovery-required'; fields: string[] };
   cards: Record<string, FsrsCardState>;
   attempts: AttemptLog[];
   completedLessonIds: string[];
@@ -51,6 +72,8 @@ export interface SeedLearningState {
 }
 
 export const LEARNING_STORAGE_KEY = 'seed_korean_learning_state_v1';
+export const CURRICULUM_PILOT_STORAGE_KEY = 'seed_korean_curriculum_pilot_v1';
+const CURRICULUM_PILOT_LEARNER = 'local-curriculum-pilot-v1';
 
 export interface RankerDecision {
   policyVersion: string;
@@ -62,8 +85,8 @@ export interface RankerDecision {
 
 export function recordRankerDecision(prev: SeedLearningState, decision: RankerDecision, storage = getLearningStorage()) {
   try {
-    const raw = storage?.getItem(LEARNING_STORAGE_KEY);
-    const current = raw ? decodeLearningState(raw) : prev;
+    const current = readLearningState(storage, prev);
+    if (current.recovery) return current;
     const nextState = { ...current, rankerHistory: [...(current.rankerHistory ?? []).slice(-99), decision] };
     storage?.setItem(LEARNING_STORAGE_KEY, JSON.stringify(nextState));
     return nextState;
@@ -81,12 +104,66 @@ export interface LearningReceipt {
 
 type LearningStorage = Pick<Storage, 'getItem' | 'setItem'>;
 
+const unavailableStorage: LearningStorage = {
+  getItem() { throw new Error('Learner storage unavailable'); },
+  setItem() { throw new Error('Learner storage unavailable'); },
+};
+
 export function getLearningStorage(): LearningStorage | undefined {
   try {
     return globalThis.localStorage;
   } catch {
-    return undefined;
+    return unavailableStorage;
   }
+}
+
+export async function withLearnerLock<Result>(commit: () => Result, pilot = false): Promise<Result> {
+  const locks = globalThis.navigator?.locks;
+  const name = pilot ? CURRICULUM_PILOT_STORAGE_KEY : 'seed-learning-state-v1';
+  return locks ? locks.request(name, () => commit()) : commit();
+}
+
+export function hasLegacyCurriculumPilotHistory(state: SeedLearningState): boolean {
+  if (state.completedLessonIds.some((id) => curriculumPilot.lessons.some((lesson) => lesson.id === id))) return true;
+  return Object.values(state.learningReceipts ?? {}).some((receipt) => {
+    const observation = readJson(receipt.fingerprint);
+    if (!isRecord(observation)) return false;
+    const practice = typeof observation.taskId === 'string' ? getAdaptivePractice(observation.taskId, true) : undefined;
+    const transfer = typeof observation.taskId === 'string' ? getCurriculumTransfer(observation.taskId) : undefined;
+    return observation.sourceId === curriculumPilot.checkpoint.id ||
+      curriculumPilot.lessons.some((lesson) => lesson.id === observation.sourceId) ||
+      (practice?.source.origin === 'seed-phase2.5' && observation.rubricVersion === practice.rubricVersion) ||
+      transfer?.source.origin === 'seed-phase2.5';
+  });
+}
+
+// Previous versions allowed pilot writes in the ordinary profile. Preserve the
+// original bytes and import a copy, rekeying the receipts to the pilot learner.
+export function getCurriculumPilotStorage(storage = getLearningStorage()): LearningStorage | undefined {
+  if (!storage) return undefined;
+  return {
+    getItem() {
+      const raw = storage.getItem(CURRICULUM_PILOT_STORAGE_KEY);
+      if (raw !== null) return raw;
+      const baseline = loadLearningState(storage);
+      if (baseline.recovery) return storage.getItem(LEARNING_STORAGE_KEY);
+      const seed = hasLegacyCurriculumPilotHistory(baseline) ? baseline : {
+        ...createInitialState(),
+        completedLessonIds: baseline.completedLessonIds.filter((id) =>
+          [...unit0Data.lessons, ...unit1Data.lessons].some((lesson) => lesson.lessonId === id)),
+      };
+      const learningReceipts = Object.fromEntries(Object.values(seed.learningReceipts ?? {}).map((receipt) => {
+        const observation = LearningObservationSchema.parse({
+          ...JSON.parse(receipt.fingerprint), occurredAt: receipt.occurredAt, learnerScope: CURRICULUM_PILOT_LEARNER,
+        });
+        return [learningReceiptKey(observation), { ...receipt, fingerprint: observationFingerprint(observation) }];
+      }));
+      return JSON.stringify({ ...seed, learnerScope: CURRICULUM_PILOT_LEARNER, learningReceipts });
+    },
+    setItem(_key, value) {
+      storage.setItem(CURRICULUM_PILOT_STORAGE_KEY, value);
+    },
+  };
 }
 
 function buildVocabLookup(): Map<string, { label: string; meaningVi: string; unitId: string }> {
@@ -139,32 +216,178 @@ export function createInitialState(): SeedLearningState {
   };
 }
 
+type Validator<T> = { safeParse(input: unknown): { success: true; data: T } | { success: false } };
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function readJson(raw: string): unknown {
+  try { return JSON.parse(raw); } catch { return undefined; }
+}
+
 function decodeLearningState(raw: string): SeedLearningState {
-  const parsed = JSON.parse(raw) as Partial<SeedLearningState>;
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('Invalid learner snapshot');
-  if (parsed.evidenceVersion !== undefined && parsed.evidenceVersion !== 1) {
-    throw new Error('Unsupported learner snapshot version');
+  const parsed = readJson(raw);
+  const state = createInitialState();
+  if (!isRecord(parsed)) {
+    return { ...state, recovery: { status: 'recovery-required', fields: [parsed === undefined ? 'json' : 'snapshot'] } };
   }
-  if (parsed.evidenceVersion === 1 && (!parsed.learnerScope || !parsed.learningReceipts || !parsed.aiProfile)) {
-    throw new Error('Incomplete learner snapshot');
+  const legacy = parsed.evidenceVersion === undefined;
+  if (!legacy && parsed.evidenceVersion !== 1) {
+    const version = parsed.evidenceVersion;
+    const field = typeof version === 'number' && Number.isInteger(version) && version > 1 ? 'future-version' : 'unsupported-version';
+    return { ...state, recovery: { status: 'recovery-required', fields: [field] } };
   }
-  return {
-    ...createInitialState(),
-    ...parsed,
-    evidenceVersion: 1,
-    historicalIntegrity: parsed.historicalIntegrity ?? 'legacy-provenance-incomplete',
-    aiProfile: parsed.aiProfile ?? createInitialAiProfile(),
-  };
+
+  const damaged = new Set<string>();
+  const knownFields = new Set([...Object.keys(state), 'rankerHistory']);
+  if (legacy && !Object.keys(parsed).some((key) => knownFields.has(key))) {
+    return { ...state, recovery: { status: 'recovery-required', fields: ['snapshot'] } };
+  }
+  if (Object.keys(parsed).some((key) => !knownFields.has(key))) damaged.add('unknown-fields');
+  function field<T>(name: string, value: unknown, schema: Validator<T>, fallback: T, optional = false): T {
+    if (value === undefined && optional) return fallback;
+    const result = schema.safeParse(value);
+    if (result.success) return result.data;
+    damaged.add(name);
+    return fallback;
+  }
+  function entries<T>(name: string, value: unknown, schema: Validator<T>,
+    matches: (key: string, item: T) => boolean = () => true, optional = false): Record<string, T> {
+    if (value === undefined && optional) return {};
+    if (!isRecord(value)) {
+      damaged.add(name);
+      return {};
+    }
+    const valid: Array<[string, T]> = [];
+    for (const [key, item] of Object.entries(value)) {
+      const result = schema.safeParse(item);
+      if (key && !Object.hasOwn(Object.prototype, key) && result.success && matches(key, result.data)) {
+        valid.push([key, result.data]);
+      } else damaged.add(name);
+    }
+    return Object.fromEntries(valid);
+  }
+  function list<T>(name: string, value: unknown, schema: Validator<T>, optional = false): T[] {
+    if (value === undefined && optional) return [];
+    if (!Array.isArray(value)) {
+      damaged.add(name);
+      return [];
+    }
+    const valid: T[] = [];
+    for (const item of value) {
+      const result = schema.safeParse(item);
+      if (result.success) valid.push(result.data);
+      else damaged.add(name);
+    }
+    return valid;
+  }
+
+  const fields = LearningSnapshotFields;
+  state.learnerScope = field('learnerScope', parsed.learnerScope, fields.learnerScope, state.learnerScope!, legacy);
+  state.historicalIntegrity = legacy ? 'legacy-provenance-incomplete' : field(
+    'historicalIntegrity', parsed.historicalIntegrity, fields.historicalIntegrity, 'legacy-provenance-incomplete');
+  state.cards = entries('cards', parsed.cards, PersistedFsrsCardSchema, (key, card) => key === card.itemId, legacy);
+  state.attempts = list('attempts', parsed.attempts, PersistedAttemptSchema, legacy);
+  state.completedLessonIds = list('completedLessonIds', parsed.completedLessonIds, fields.completedLessonIds.element, legacy);
+  state.lastCompletedLessonId = field('lastCompletedLessonId', parsed.lastCompletedLessonId, fields.lastCompletedLessonId, undefined);
+  if (state.lastCompletedLessonId && !state.completedLessonIds.includes(state.lastCompletedLessonId)) {
+    damaged.add('lastCompletedLessonId');
+    state.lastCompletedLessonId = undefined;
+  }
+  state.lessonCompletionSeq = field('lessonCompletionSeq', parsed.lessonCompletionSeq, fields.lessonCompletionSeq, 0, true);
+  state.totalXp = field('totalXp', parsed.totalXp, fields.totalXp, state.totalXp, legacy);
+  state.streakDays = field('streakDays', parsed.streakDays, fields.streakDays, state.streakDays, legacy);
+  state.simulatedNowOffsetDays = field('simulatedNowOffsetDays', parsed.simulatedNowOffsetDays, fields.simulatedNowOffsetDays,
+    state.simulatedNowOffsetDays, legacy);
+  state.rankerHistory = parsed.rankerHistory === undefined ? undefined : list('rankerHistory', parsed.rankerHistory, PersistedRankerDecisionSchema);
+  state.recordedWonderEventKeys = list('recordedWonderEventKeys', parsed.recordedWonderEventKeys, fields.recordedWonderEventKeys.unwrap().element, true);
+  state.recordedTalkEventKeys = list('recordedTalkEventKeys', parsed.recordedTalkEventKeys, fields.recordedTalkEventKeys.unwrap().element, true);
+
+  const profile = state.aiProfile;
+  const profileValue = parsed.aiProfile;
+  if (isRecord(profileValue)) {
+    const schema = PersistedProfileSchema.shape;
+    profile.eloRating = field('aiProfile.eloRating', profileValue.eloRating, schema.eloRating, profile.eloRating);
+    profile.totalResponses = field('aiProfile.totalResponses', profileValue.totalResponses, schema.totalResponses, profile.totalResponses);
+    profile.lastRecommendationVi = field('aiProfile.lastRecommendationVi', profileValue.lastRecommendationVi,
+      schema.lastRecommendationVi, profile.lastRecommendationVi);
+    profile.itemDifficulties = entries('aiProfile.itemDifficulties', profileValue.itemDifficulties, schema.itemDifficulties.valueSchema);
+    profile.itemResponseCounts = entries('aiProfile.itemResponseCounts', profileValue.itemResponseCounts, schema.itemResponseCounts.valueSchema);
+    const skills = entries('aiProfile.skills', profileValue.skills, PersistedLegacySkillSchema, (key, skill) => key === skill.kcId);
+    for (const baseSkill of Object.values(profile.skills)) {
+      const persisted = skills[baseSkill.kcId];
+      if (persisted) profile.skills[baseSkill.kcId] = persisted;
+      else damaged.add('aiProfile.skills');
+    }
+    const modelVersion = field('aiProfile.evidenceModelVersion', profileValue.evidenceModelVersion, schema.evidenceModelVersion, undefined);
+    if (modelVersion !== undefined) profile.evidenceModelVersion = modelVersion;
+    if (profileValue.evidenceSkills !== undefined) {
+      profile.evidenceSkills = entries('aiProfile.evidenceSkills', profileValue.evidenceSkills, PersistedEvidenceSkillSchema,
+        (key, skill) => key === JSON.stringify([skill.conceptId, skill.skill]));
+    }
+    if (profileValue.evidenceElo !== undefined) {
+      profile.evidenceElo = entries('aiProfile.evidenceElo', profileValue.evidenceElo, PersistedSkillEloSchema,
+        (key) => LearningSkillSchema.safeParse(key).success);
+    }
+  } else if (profileValue !== undefined || !legacy) damaged.add('aiProfile');
+
+  // Check only projections that can be attributed to v1 receipts. Historical totals may predate them.
+  const cardCounts = new Map<string, number>();
+  const bktCounts = new Map<string, number>();
+  const eloCounts = new Map<string, number>();
+  const receiptAttempts = new Set<string>();
+  const increment = (counts: Map<string, number>, key: string) => counts.set(key, (counts.get(key) ?? 0) + 1);
+  state.learningReceipts = entries('learningReceipts', parsed.learningReceipts, PersistedLearningReceiptSchema, (key, receipt) => {
+    const payload = readJson(receipt.fingerprint);
+    if (!isRecord(payload)) return false;
+    const normalized = LearningObservationSchema.safeParse({ ...payload, occurredAt: receipt.occurredAt });
+    if (!normalized.success) return false;
+    const observation = normalized.data;
+    if (key !== learningReceiptKey(observation) || observation.learnerScope !== state.learnerScope ||
+        observation.finality !== 'final' || observation.consent !== 'local-learning-metadata' ||
+        observation.outcome !== receipt.outcome) return false;
+
+    const { projections } = receipt;
+    const eligible = learningEligibility(observation);
+    const skillKey = JSON.stringify([observation.conceptId, observation.skill]);
+    const card = observation.itemId ? state.cards[observation.itemId] : undefined;
+    if (projections.history !== eligible.history || projections.memory !== eligible.memory ||
+        projections.engagement !== eligible.engagement ||
+        (projections.fsrs && (!eligible.fsrs || !card || card.lastReviewAt < receipt.occurredAt)) ||
+        (projections.bkt && (!eligible.bkt || (profile.evidenceSkills?.[skillKey]?.lastObservedAt ?? -1) < receipt.occurredAt)) ||
+        (projections.elo && (!eligible.elo || !observation.skill ||
+          (profile.evidenceElo?.[observation.skill]?.lastObservedAt ?? -1) < receipt.occurredAt))) damaged.add('projections');
+    if (projections.fsrs && observation.itemId) increment(cardCounts, observation.itemId);
+    if (projections.bkt) increment(bktCounts, skillKey);
+    if (projections.elo && observation.skill) increment(eloCounts, observation.skill);
+    receiptAttempts.add(JSON.stringify([observation.attemptId, observation.taskId, observation.outcome, receipt.occurredAt]));
+    return true;
+  }, legacy);
+  if ([...cardCounts].some(([key, count]) => (state.cards[key]?.reps ?? 0) < count) ||
+      Object.entries(profile.evidenceSkills ?? {}).some(([key, skill]) => skill.attempts !== bktCounts.get(key)) ||
+      Object.entries(profile.evidenceElo ?? {}).some(([key, elo]) => elo.responses !== eloCounts.get(key)) ||
+      state.attempts.some((attempt) => attempt.provenance === 'verified-evidence-v1' && !receiptAttempts.has(
+        JSON.stringify([attempt.clientAttemptId, attempt.exerciseId, attempt.outcome, attempt.createdAt])))) {
+    damaged.add('projections');
+  }
+  if (legacy && parsed.learningReceipts !== undefined) damaged.add('evidenceVersion');
+  if (damaged.size) state.recovery = { status: 'degraded', fields: [...damaged] };
+  return state;
+}
+
+function readLearningState(storage: LearningStorage | undefined, fallback: SeedLearningState): SeedLearningState {
+  try {
+    const raw = storage?.getItem(LEARNING_STORAGE_KEY);
+    return raw == null ? fallback : decodeLearningState(raw);
+  } catch {
+    return { ...fallback, recovery: { status: 'recovery-required', fields: ['storage'] } };
+  }
 }
 
 export function loadLearningState(storage = getLearningStorage()): SeedLearningState {
-  try {
-    const raw = storage?.getItem(LEARNING_STORAGE_KEY);
-    if (raw) return decodeLearningState(raw);
-  } catch {
-    // Leave unreadable bytes in place. Commits fail closed until storage is readable.
-  }
-  return createInitialState();
+  // The original key is the quarantine. Read-only recovery never replaces it or needs extra quota.
+  return readLearningState(storage, createInitialState());
 }
 
 export function getEffectiveNow(state: SeedLearningState): number {
@@ -191,6 +414,9 @@ export interface ExerciseOutcomeInput {
   category: ErrorCategory;
   reviewCardKey?: string;
   followupOutcome?: LearningOutcome;
+  followupAssistance?: LearningObservation['assistance'];
+  transferResponse?: { answer: string; occurredAt: number };
+  practiceRubricVersion?: string;
 }
 
 export type CommitResult = {
@@ -211,10 +437,9 @@ export function commitLearningObservation(
   }
   const observation = o.data;
   try {
-    const raw = storage?.getItem(LEARNING_STORAGE_KEY);
-    const persisted = raw ? decodeLearningState(raw) : prev;
-    const current = persisted;
+    const current = readLearningState(storage, prev);
     const skip = (status: CommitResult['status']): CommitResult => ({ nextState: current, xpEarned: 0, status });
+    if (current.recovery) return skip('storage_error');
     if (observation.learnerScope !== current.learnerScope) return skip('conflict');
     const key = learningReceiptKey(observation);
     const fingerprint = observationFingerprint(observation);
@@ -224,8 +449,54 @@ export function commitLearningObservation(
       const previousRevision = JSON.parse(prior.fingerprint).revision as number;
       return skip(observation.revision < previousRevision ? 'superseded' : 'conflict');
     }
+    const checkpoint = curriculumPilot.checkpoint;
+    if (observation.sourceId === checkpoint.id || observation.taskId === checkpoint.id ||
+        (observation.taskId && getCheckpointForm(observation.taskId))) {
+      const opening = observation.taskId === checkpoint.id && observation.attemptId === `${checkpoint.id}:open` &&
+        observation.assessment === 'exposure' && observation.outcome === 'EXPOSURE';
+      const response = observation.taskId && getCheckpointForm(observation.taskId) && observation.assistance === 'none' &&
+        observation.assessment === 'practice' && (observation.outcome === 'INDEPENDENT_SUCCESS' || observation.outcome === 'INDEPENDENT_ERROR') &&
+        hasCurriculumExposure(current, checkpoint.id) && !hasCurriculumExposure(current, observation.taskId);
+      if (observation.source !== 'learn' || observation.sourceId !== checkpoint.id ||
+          !isCurriculumAvailable(curriculumPilot.source, 'pilot') ||
+          !meetsLessonPrerequisites(checkpoint.prerequisiteLessons, current.completedLessonIds) ||
+          observation.provenance !== 'activity' || observation.targetVerified || observation.itemId ||
+          observation.recallRating !== null || !(opening || response)) return skip('ineligible');
+    }
+    const transferPractice = getCurriculumTransfer(observation.taskId);
+    const candidate = observation.taskId ? getAdaptivePractice(observation.taskId, true) : undefined;
+    const practice = transferPractice ?? (candidate?.rubricVersion === observation.rubricVersion ? candidate : undefined);
+    if (practice && practice.source.origin !== 'seed-phase2-baseline') {
+      const lesson = getPilotLessonForTask(practice.taskId);
+      const card = observation.itemId && current.cards[observation.itemId];
+      const bound = observation.source === 'review'
+        ? !transferPractice && card && resolveReviewTask(card, observation.itemId!, true)?.exercise.id === practice.taskId
+        : observation.source === 'learn' && observation.sourceId === lesson?.id;
+      if (!bound || !lesson || !getAdaptivePractice(practice.taskId, true) ||
+          !meetsLessonPrerequisites(lesson.prerequisiteLessons, current.completedLessonIds)) return skip('ineligible');
+    }
+    if (transferPractice) {
+      const opening = observation.assessment === 'exposure' && observation.outcome === 'EXPOSURE';
+      if (opening) {
+        if (observation.source !== 'learn' || !observation.attemptId.endsWith(':transfer-open') ||
+            observation.targetVerified || observation.recallRating !== null || observation.provenance !== 'activity' ||
+            hasCurriculumExposure(current, transferPractice.transfer.id)) return skip('ineligible');
+      } else {
+        const suffix = ':transfer';
+        const parentId = observation.attemptId.slice(0, -suffix.length);
+        const parent = current.learningReceipts?.[learningReceiptKey({ ...observation, attemptId: parentId })];
+        const exposed = current.learningReceipts?.[learningReceiptKey({ ...observation, attemptId: `${parentId}:transfer-open` })];
+        const payload = parent && readJson(parent.fingerprint);
+        const exposure = exposed && readJson(exposed.fingerprint);
+        if (!observation.attemptId.endsWith(suffix) || !parent?.projections.bkt || parent.outcome !== 'INDEPENDENT_SUCCESS' ||
+            !isRecord(payload) || payload.taskId !== transferPractice.taskId || payload.rubricVersion !== transferPractice.rubricVersion ||
+            observation.occurredAt < parent.occurredAt || !exposed || !isRecord(exposure) ||
+            exposure.taskId !== transferPractice.transfer.id || exposed.occurredAt > observation.occurredAt ||
+            !learningEligibility(observation).bkt) return skip('ineligible');
+      }
+    }
     const eligibility = learningEligibility(observation);
-    const task = observation.taskId ? TASKS.get(observation.taskId) : undefined;
+    const task = observation.taskId ? getCurriculumTask(observation.taskId) : undefined;
     const cardKey = observation.itemId;
     const card = cardKey ? current.cards[cardKey] : undefined;
     const grade = observation.recallRating;
@@ -233,7 +504,7 @@ export function commitLearningObservation(
     let xpEarned = 0;
     let elapsedDays = 0;
     if (eligibility.fsrs && task && cardKey && grade) {
-      const matches = card ? resolveReviewTask(card, cardKey)?.exercise.id === task.exercise.id
+      const matches = card ? resolveReviewTask(card, cardKey, true)?.exercise.id === task.exercise.id
         : cardKey === task.itemId;
       if (matches && (!card || observation.occurredAt >= card.lastReviewAt)) {
         const concept = CONCEPTS.get(task.conceptId)!;
@@ -244,7 +515,7 @@ export function commitLearningObservation(
           itemType: concept.kind,
           label: meta?.label ?? concept.label,
           meaningVi: meta?.meaningVi ?? task.exercise.promptVi,
-          unitId: meta?.unitId ?? (task.exercise.id.startsWith('u0') ? 'unit-0' : 'unit-1'),
+          unitId: meta?.unitId ?? `unit-${getPilotLessonForTask(task.exercise.id)?.unit ?? (task.exercise.id.startsWith('u0') ? 0 : 1)}`,
           grade,
           now: observation.occurredAt,
         });
@@ -297,11 +568,21 @@ export function applyExerciseOutcome(
   params: ExerciseOutcomeInput,
   storage = getLearningStorage()
 ): CommitResult {
-  const task = TASKS.get(params.exercise.id);
+  if (params.source === 'learn' && params.sourceId === curriculumPilot.checkpoint.id && getCheckpointForm(params.exercise.id)) {
+    return commitLearningObservation(prev, {
+      ...curriculumActivity(prev, params.attemptId, params.sourceId, params.exercise.id, params.firstObservedAt),
+      assessment: 'practice', assistance: params.assistance,
+      outcome: params.outcome,
+    }, storage);
+  }
+  const task = getCurriculumTask(params.exercise.id);
+  const practice = getAdaptivePractice(params.exercise.id, true);
+  const practiceRubric = practice && (params.practiceRubricVersion === practice.rubricVersion || !TASKS.has(params.exercise.id))
+    ? practice.rubricVersion : LESSON_RUBRIC_VERSION;
   const independent = params.outcome === 'INDEPENDENT_SUCCESS' || params.outcome === 'INDEPENDENT_ERROR';
   const taskBound = params.source === 'learn' || Boolean(params.reviewCardKey &&
     prev.cards[params.reviewCardKey] &&
-    resolveReviewTask(prev.cards[params.reviewCardKey], params.reviewCardKey)?.exercise.id === task?.exercise.id);
+    resolveReviewTask(prev.cards[params.reviewCardKey], params.reviewCardKey, true)?.exercise.id === task?.exercise.id);
   const observation: LearningObservation = {
     learnerScope: prev.learnerScope!, source: params.source, sourceId: params.sourceId,
     attemptId: params.attemptId, revision: 0, finality: 'final',
@@ -312,24 +593,81 @@ export function applyExerciseOutcome(
     targetVerified: Boolean(task?.evidenceEligible && taskBound),
     assistance: params.assistance, outcome: params.outcome,
     provenance: task?.evidenceEligible ? 'curriculum-rubric' : 'activity',
-    rubricVersion: task?.evidenceEligible ? LESSON_RUBRIC_VERSION : null,
+    rubricVersion: task?.evidenceEligible ? practiceRubric : null,
     policyVersion: LEARNING_POLICY_VERSION, occurredAt: params.firstObservedAt,
     consent: 'local-learning-metadata', retention: 'metadata-only', novelTask: false,
     recallRating: independent && task?.itemId ? (params.outcome === 'INDEPENDENT_SUCCESS' ? 3 : 1) : null,
   };
   const result = commitLearningObservation(prev, observation, storage, params);
-  if (!params.followupOutcome || (result.status !== 'accepted' && result.status !== 'duplicate')) return result;
-  const followup = commitLearningObservation(result.nextState, {
-    ...observation, attemptId: observation.attemptId + ':repair', recallRating: null,
-    outcome: params.followupOutcome, assistance: 'prompt',
+  if (result.status !== 'accepted' && result.status !== 'duplicate') return result;
+  if (params.followupOutcome) {
+    const followup = commitLearningObservation(result.nextState, {
+      ...observation, attemptId: observation.attemptId + ':repair', recallRating: null,
+      outcome: params.followupOutcome, assistance: params.followupAssistance ?? 'prompt',
+    }, storage);
+    return { ...result, nextState: followup.nextState, status: followup.status === 'storage_error' ? followup.status : result.status };
+  }
+  if (params.transferResponse && params.source === 'learn' && practice && practice.rubricVersion === practiceRubric &&
+      params.outcome === 'INDEPENDENT_SUCCESS' && params.assistance === 'none' && params.transferResponse.answer.trim()) {
+    const transfer = commitLearningObservation(result.nextState, {
+      ...observation, taskId: practice.transfer.id, novelTask: true, assessment: 'transfer', itemId: null,
+      attemptId: observation.attemptId + ':transfer', rubricVersion: practice.transfer.rubricVersion,
+      outcome: matchesCurriculumForm(params.transferResponse.answer, practice.transfer.answers) ? 'TRANSFER_SUCCESS' : 'INDEPENDENT_ERROR',
+      occurredAt: params.transferResponse.occurredAt, recallRating: null,
+    }, storage);
+    return { ...result, nextState: transfer.nextState, status: transfer.status === 'storage_error' ? transfer.status : result.status };
+  }
+  return result;
+}
+
+export function hasTopicTransferAttempt(state: SeedLearningState): boolean {
+  return hasCurriculumExposure(state, TOPIC_TRANSFER.id);
+}
+
+export function hasCurriculumExposure(state: SeedLearningState, taskId: string): boolean {
+  return Object.values(state.learningReceipts ?? {}).some((receipt) => {
+    const payload = readJson(receipt.fingerprint);
+    return isRecord(payload) && payload.taskId === taskId;
+  });
+}
+
+export function reserveTopicTransfer(state: SeedLearningState, attemptId: string, sourceId: string,
+  now = Date.now(), storage = getLearningStorage()): CommitResult {
+  return reserveCurriculumTransfer(state, TOPIC_TRANSFER.trainingId, attemptId, sourceId, now, storage);
+}
+
+export function reserveCurriculumTransfer(state: SeedLearningState, taskId: string, attemptId: string, sourceId: string,
+  now = Date.now(), storage = getLearningStorage()): CommitResult {
+  const practice = getAdaptivePractice(taskId, true);
+  if (!practice) return { nextState: state, xpEarned: 0, status: 'ineligible' };
+  // Reserve before showing the item so closing or refreshing the exercise cannot make a seen item novel again.
+  return commitLearningObservation(state, {
+    ...curriculumActivity(state, `${attemptId}:transfer-open`, sourceId, practice.transfer.id, now),
+    conceptId: practice.conceptId, skill: practice.skill,
   }, storage);
-  return { ...result, nextState: followup.nextState, status: followup.status === 'storage_error' ? followup.status : result.status };
+}
+
+export function reserveCurriculumCheckpoint(state: SeedLearningState, now = Date.now(), storage = getLearningStorage()): CommitResult {
+  const id = curriculumPilot.checkpoint.id;
+  return commitLearningObservation(state, curriculumActivity(state, `${id}:open`, id, id, now), storage);
+}
+
+function curriculumActivity(state: SeedLearningState, attemptId: string, sourceId: string, taskId: string,
+  occurredAt: number): LearningObservation {
+  return {
+    learnerScope: state.learnerScope!, attemptId, source: 'learn', sourceId, taskId,
+    revision: 0, finality: 'final', conceptId: null, skill: null,
+    itemId: null, assessment: 'exposure', recognition: 'not_applicable',
+    targetVerified: false, assistance: 'none', outcome: 'EXPOSURE', provenance: 'activity',
+    rubricVersion: null, policyVersion: LEARNING_POLICY_VERSION, occurredAt,
+    consent: 'local-learning-metadata', retention: 'metadata-only', novelTask: false, recallRating: null,
+  };
 }
 
 export function markLessonCompleted(prev: SeedLearningState, lessonId: string, storage = getLearningStorage()) {
   try {
-    const raw = storage?.getItem(LEARNING_STORAGE_KEY);
-    const current = raw ? decodeLearningState(raw) : prev;
+    const current = readLearningState(storage, prev);
+    if (current.recovery) return current;
     const nextState = {
       ...current,
       completedLessonIds: Array.from(new Set([...current.completedLessonIds, lessonId])),

@@ -350,7 +350,7 @@ export function computeAdaptiveAnalysisDelayMs(
   strokes: WonderStroke[],
   lastRegion?: WonderRecognitionRegion
 ): { groupingDelayMs: number; semanticDelayMs: number; writingCadenceMs: number } {
-  const active = strokes.filter((s) => !s.deleted && s.provenance !== 'ai_teaching');
+  const active = strokes.filter((s) => !s.deleted && s.provenance !== 'ai_teaching' && s.provenance !== 'rendering_fixture');
   const times = recentStrokeTimes.length >= 2
     ? recentStrokeTimes
     : active.map((s) => s.createdAt).slice(-10);
@@ -457,7 +457,7 @@ export function buildHierarchicalSemanticTree(params: {
     provisionalWindowMs = 0,
   } = params;
 
-  const activeStrokes = strokes.filter((s) => !s.deleted && s.provenance !== 'ai_teaching');
+  const activeStrokes = strokes.filter((s) => !s.deleted && s.provenance !== 'ai_teaching' && s.provenance !== 'rendering_fixture');
   const strokeById = new Map(activeStrokes.map((s) => [s.id, s]));
   const nodes: WonderSemanticNode[] = [];
   const rootId = `ctx_${boardId}_r${revision}`;
@@ -878,6 +878,10 @@ export function reconcileSemanticAnnotations(
     // 2. Active/pending error disappears after continued/edited writing in the same region (Scenario 10)
     if (
       ann.severity === 'error' &&
+      (parentSentence.completionStatus === 'STABLE' || parentSentence.completionStatus === 'REOPENED' ||
+        parentSentence.completionStatus === 'FINALIZED_FOR_CURRENT_ANALYSIS') &&
+      parentSentence.recognitionConfidence >= 0.78 &&
+      parentSentence.originalTranscription.trim().length > 0 &&
       ann.target_text.length > 0 &&
       !parentSentence.normalizedCandidateText.includes(ann.target_text) &&
       !parentSentence.originalTranscription.includes(ann.target_text)

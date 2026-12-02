@@ -23,6 +23,8 @@ import {
   WonderGuidanceLevel,
   WonderLearningEvent,
   WonderRecognitionDiagnosticEntry,
+  WonderRecognitionLanguageMode,
+  WonderRecognitionRegion,
   WonderStroke,
   WonderTargetLanguage,
   WonderTeacherState,
@@ -41,6 +43,7 @@ import {
   computeDirtyRegions,
   computeStrokeBoundingBox,
   createEmptyWonderBoard,
+  createWonderTypedStrokes,
   deduplicateWonderAnnotations,
   decomposeHangulUnit,
   estimateFontRunWidthFallback,
@@ -51,13 +54,18 @@ import {
   generateScallopedCloudGeometry,
   bindBoardEvidence,
   getWonderBoardAiModeLabel,
+  getWonderRegionRole,
+  getWonderTextObjectId,
+  hashString,
   hiddenAnnotationArrow,
+  isWonderRegionInRecognitionScope,
   mergeBoundingBoxes,
   orchestrateWonderTutor,
   rasterizeTextToBinaryMask,
   recognizeHandwritingRegions,
   recognizeWithHybridPipeline,
   reconcileAnnotationsWithStrokes,
+  splitWonderTextGraphemes,
   routeAnnotationArrow,
   segmentMixedLanguageRuns,
   segmentUnicodeGraphemes,
@@ -73,10 +81,11 @@ import {
   WonderRecognitionCache,
   WonderWrappedTextMetrics,
   wrapMixedLanguageRuns,
+  type CurriculumModalityCue,
 } from '@seed/learning-engine';
 import { loadAiApiConfig, resolveProvider } from '../lib/aiTutor';
 import { speakKorean } from '../lib/speech';
-import { FONT_CHALK, FONT_SANS, waitForWonderFontsReady } from '../lib/typography';
+import { FONT_CHALK, FONT_CHALK_VI, FONT_HANGUL, FONT_SANS, waitForWonderFontsReady } from '../lib/typography';
 import {
   createBrowserVisionProvider,
   fetchWonderServerHealth,
@@ -88,22 +97,25 @@ import {
 } from '../lib/wonderGateway';
 import {
   WonderPrivacyConfig,
-  deleteAllWonderBoardData,
-  loadActiveBoardId,
-  loadWonderBoards,
   loadWonderPrivacyConfig,
-  saveActiveBoardId,
-  saveWonderBoards,
   saveWonderPrivacyConfig,
 } from '../lib/wonderBoardStore';
+import { newWonderBoardId, useWonderBoards } from '../lib/useWonderBoards';
+import { describeWonderStrokeEdit, replayWonderStrokeEdit, type WonderEditKind, type WonderStrokeEdit } from '../lib/wonderEditHistory';
+
+import { HandwritingSampleExport } from '../components/HandwritingSampleExport';
 
 interface WonderBoardScreenProps {
   aiProfile: AdaptiveAiProfile;
+  topicExposure?: { introduced: boolean; learnerScope: string; focusConceptId?: string; focusIntroduced?: boolean };
+  curriculumCue?: CurriculumModalityCue;
+  onDismissCurriculumCue?: () => void;
   sidebarCollapsed: boolean;
   onToggleSidebar: () => void;
   onRecordLearningEvents: (events: WonderLearningEvent[]) => void;
   incomingTalkPayload?: TalkWonderBoardPayload | null;
   onConsumeTalkPayload?: () => void;
+  enableSampleExport?: boolean;
 }
 
 interface WebCanvasContextLike {
@@ -118,7 +130,8 @@ interface WebCanvasContextLike {
   quadraticCurveTo(cpx: number, cpy: number, x: number, y: number): void;
   fillRect(x: number, y: number, w: number, h: number): void;
   stroke(): void;
-  fillText(text: string, x: number, y: number): void;
+  fillText(text: string, x: number, y: number, maxWidth?: number): void;
+  measureText(text: string): TextMetrics;
   lineCap: string;
   lineJoin: string;
   strokeStyle: string;
@@ -143,6 +156,7 @@ interface WebPointerEventLike {
   pointerType: string;
   clientX: number;
   clientY: number;
+  target?: EventTarget | null;
   pressure?: number;
   tiltX?: number;
   tiltY?: number;
@@ -204,6 +218,46 @@ const TARGET_LANG_OPTIONS: Array<{
   { key: 'en', shortLabel: 'Tiếng Anh', label: 'Tiếng Anh (EN)' },
 ];
 
+const RECOGNITION_LANGUAGES: Readonly<Record<WonderRecognitionLanguageMode, string>> = {
+  auto: 'Tự động', ko: 'Chỉ tiếng Hàn', en: 'Chỉ tiếng Anh', vi: 'Chỉ tiếng Việt',
+};
+
+
+type RegionAnalysisTrace = {
+  regionId: string;
+  boardRevision: number;
+  contentRevision: number;
+  recognitionRevision: number;
+  sourceHash: number;
+  inputModality: string;
+  language: string;
+  recognition: string;
+  role: string;
+  strokeCount: number;
+  pointCount: number;
+  characterGroups: number;
+  script: string;
+  languageCandidates: string[];
+  recognitionMethod: string;
+  recognitionReason: string;
+  confidenceKind: 'heuristic-unverified' | 'known-input';
+  recognitionElapsedMs: number;
+  analysisElapsedMs: number;
+  sinceLastStrokeMs: number | null;
+  visionAttempted: boolean;
+  visionEligible: boolean;
+  mode: WonderRecognitionLanguageMode;
+  state: 'ANALYZING' | 'ANNOTATED' | 'NO_FEEDBACK_NEEDED' | 'UNCERTAIN' | 'DEFERRED' | 'FAILED';
+  reason: string;
+  verdict?: 'VERIFIED_CORRECT' | 'VERIFIED_ERROR' | 'UNVERIFIED' | 'NOT_APPLICABLE';
+  requestId?: string;
+  providerConfigured?: string;
+  providerResponse?: string;
+  modelConfigured?: string;
+  acceptedActions?: number;
+  rejectedActions?: number;
+};
+
 function getNextTargetLanguage(cur?: WonderTargetLanguage): WonderTargetLanguage {
   if (cur === 'ko') return 'en';
   if (cur === 'en') return 'auto';
@@ -262,6 +316,9 @@ interface ResolvedAnnotationVisualLayout {
   cloud: ReturnType<typeof generateScallopedCloudGeometry>;
   cloudVisible: boolean;
   noteVisible: boolean;
+  marker?: WonderBBox;
+  placementReason?: 'CLOUD' | 'GROUNDED_MARKER' | 'OFFSCREEN_REFERENCE' | 'DEFERRED_COLLISION' | 'GROUNDING_UNAVAILABLE';
+  offscreenDirection?: '←' | '→' | '↑' | '↓';
   headerFontSize: number;
   explFontSize: number;
   explLineHeight: number;
@@ -386,6 +443,18 @@ function drawStrokeOnCtx(
   const dx = stroke.transform.dx;
   const dy = stroke.transform.dy;
 
+  if (stroke.textGlyph) {
+    ctx.font = wonderGlyphFont(stroke.textGlyph.text, stroke.textGlyph.fontSize);
+    ctx.fillStyle = stroke.color;
+    const measured = ctx.measureText(stroke.textGlyph.text);
+    const width = measured.actualBoundingBoxLeft + measured.actualBoundingBoxRight;
+    const fit = width > stroke.bbox.width && measured.width > 0
+      ? measured.width * stroke.bbox.width / width : undefined;
+    ctx.fillText(stroke.textGlyph.text, pts[0].x + dx, pts[0].y + dy, fit);
+    ctx.restore();
+    return;
+  }
+
   if (stroke.tool === 'eraser_pixel') {
     ctx.strokeStyle = themeBg;
     ctx.globalAlpha = 1;
@@ -467,6 +536,51 @@ function drawStrokeOnCtx(
   ctx.restore();
 }
 
+function wonderGlyphFont(text: string, size: number) {
+  const family = /[\u1100-\u11ff\u3130-\u318f\uac00-\ud7a3]/.test(text) ? FONT_HANGUL :
+    /^[\x20-\x7E]$/.test(text) ? FONT_CHALK_VI : FONT_SANS;
+  return `600 ${size}px ${family}`;
+}
+
+function drawBoardStrokes(
+  ctx: WebCanvasContextLike, strokes: WonderStroke[], texture: boolean, background: string,
+) {
+  const legacyLines = new Map<string, WonderStroke[]>();
+  const keyFor = (stroke: WonderStroke) => stroke.textObjectId && stroke.textLineOffset !== undefined && !stroke.textGlyph
+    ? `${stroke.textObjectId}:${stroke.textLineOffset}` : null;
+  for (const stroke of strokes) {
+    const key = keyFor(stroke);
+    if (!key || stroke.deleted) continue;
+    const line = legacyLines.get(key) ?? [];
+    line.push(stroke);
+    legacyLines.set(key, line);
+  }
+  for (const stroke of strokes) {
+    const line = legacyLines.get(keyFor(stroke) ?? '');
+    const carrier = line?.find((member) => member.textLine);
+    if (!line || !carrier?.textLine) {
+      drawStrokeOnCtx(ctx, stroke, texture, background);
+      continue;
+    }
+    if (carrier.id !== stroke.id) continue;
+    const source = carrier.textLine.text;
+    ctx.save();
+    ctx.fillStyle = carrier.color;
+    for (const { index, segment } of splitWonderTextGraphemes(source)) {
+      if (!/\S/u.test(segment)) continue;
+      const anchors = line.filter((member) => member.textSpan &&
+        member.textSpan.start < index + segment.length && member.textSpan.end > index);
+      if (!anchors.length) continue;
+      const bounds = mergeBoundingBoxes(anchors.map((member) => member.bbox));
+      const text = segment.normalize('NFC');
+      const size = Math.max(16, Math.min(140, bounds.height * 1.16));
+      ctx.font = wonderGlyphFont(text, size);
+      ctx.fillText(text, bounds.minX, bounds.maxY - size * 0.09, Math.max(bounds.width, size * 0.38));
+    }
+    ctx.restore();
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Isolated Layer 4 & Layer 6 World-Space Chalk Animator & Overlay
 // (Prevents full-screen React re-renders during 60fps animation)
@@ -508,7 +622,8 @@ function buildResolvedAnnotationLayouts(
   viewportWidth = 1200,
   viewportHeight?: number,
   sidebarWidthPx = 0,
-  toolbarCollapsed = false
+  toolbarCollapsed = false,
+  measuredStage?: { width: number; height: number; dockTop?: number },
 ): Record<string, ResolvedAnnotationVisualLayout> {
   const layoutMap: Record<string, ResolvedAnnotationVisualLayout> = {};
   const wordBoxes = board.regions.filter((r) => r.completeness !== 'non_text')
@@ -532,9 +647,15 @@ function buildResolvedAnnotationLayouts(
   const uiOverlayBlockers: WonderBBox[] = [];
   if (typeof viewportHeight === 'number' && viewportHeight > 0) {
     const topChromeH = isNarrowPhone ? 98 : 58;
-    const stageW = Math.max(300, viewportWidth - sidebarWidthPx);
-    const stageH = Math.max(220, viewportHeight - topChromeH);
+    const stageW = measuredStage?.width || Math.max(300, viewportWidth - sidebarWidthPx);
+    // ResizeObserver can still report the previous frame when a viewport shrinks.
+    const clientHeight = typeof window === 'undefined' ? viewportHeight : Math.min(viewportHeight, window.innerHeight);
+    const stageLimit = Math.max(16, clientHeight - topChromeH);
+    const stageH = Math.min(measuredStage?.height || stageLimit, stageLimit);
     const bottomDockReservePx = toolbarCollapsed ? 64 : isNarrowPhone ? 136 : 122;
+    const dockTop = measuredStage?.dockTop !== undefined && measuredStage.dockTop > 0 &&
+      measuredStage.dockTop <= stageH && measuredStage.height <= stageLimit
+      ? measuredStage.dockTop : Math.max(16, stageH - bottomDockReservePx);
     const offX = board.viewport.offsetX || 0;
     const offY = board.viewport.offsetY || 0;
     const toWorldX = (sx: number) => (sx - offX) / exactScale;
@@ -544,11 +665,11 @@ function buildResolvedAnnotationLayouts(
       minX: toWorldX(12),
       minY: toWorldY(12),
       maxX: toWorldX(stageW - 12),
-      maxY: toWorldY(Math.max(100, stageH - bottomDockReservePx)),
+      maxY: toWorldY(dockTop),
     };
 
     const tbLeft = toWorldX(Math.max(0, stageW * 0.06));
-    const tbTop = toWorldY(Math.max(96, stageH - bottomDockReservePx));
+    const tbTop = toWorldY(Math.max(90, dockTop));
     const tbRight = toWorldX(Math.min(stageW, stageW * 0.94));
     const tbBottom = toWorldY(stageH + 24);
     uiOverlayBlockers.push({
@@ -572,8 +693,10 @@ function buildResolvedAnnotationLayouts(
     if (activeWritingBox) cloudObstacles.push(activeWritingBox);
     const fits = (geometry: ReturnType<typeof generateScallopedCloudGeometry>) =>
       !cloudObstacles.some((b) => boxesIntersect(b, geometry.outerBounds, 2));
+    const shortTarget = splitWonderTextGraphemes(ann.target_text.trim()).length <= 3 &&
+      ann.target_geometry.width <= ann.target_geometry.height * 1.8;
     const compact = Boolean(ann.teaching_activity_id || decomposeHangulUnit(ann.target_text) ||
-      ann.granularity === 'CHARACTER');
+      ann.granularity === 'CHARACTER' || shortTarget);
     let geometry = generateScallopedCloudGeometry(ann.target_geometry, ann.cloud_seed, neighbors, compact);
     if (!compact && !fits(geometry)) {
       geometry = generateScallopedCloudGeometry(ann.target_geometry, ann.cloud_seed, neighbors, true);
@@ -620,15 +743,23 @@ function buildResolvedAnnotationLayouts(
     }
 
     const typo = computeAdaptiveAnnotationTypography(ann.target_geometry.height, vScale);
-    const corrLabel =
+    const label =
       ann.severity === 'error' && ann.suggested_correction
         ? `${ann.target_text} → ${ann.suggested_correction}`
         : ann.suggested_correction || ann.target_text;
+    const target = ann.target_geometry;
+    const offscreenDirection = ann.severity === 'error' && !resolvedCloud.visible && worldSafeBounds
+      ? target.maxX < worldSafeBounds.minX ? '←'
+        : target.minX > worldSafeBounds.maxX ? '→'
+        : target.maxY < worldSafeBounds.minY ? '↑'
+        : target.minY > worldSafeBounds.maxY ? '↓' : undefined
+      : undefined;
+    const corrLabel = offscreenDirection ? `${offscreenDirection} ${label}` : label;
 
     const headerFontSize = typo.correctionWorldPx;
     const isHighZoomConstrained = Boolean(worldSafeBounds && exactScale >= 1.45);
     const explFontSize = isHighZoomConstrained
-      ? Math.min(typo.explanationWorldPx, Math.max(13, Math.round(25 / exactScale)))
+      ? Math.min(typo.explanationWorldPx, Math.max(15, Math.round(25 / exactScale)))
       : typo.explanationWorldPx;
     const explLineRatio = isHighZoomConstrained ? 1.3 : typo.lineHeightRatio;
     const explLineHeight = isHighZoomConstrained
@@ -659,9 +790,9 @@ function buildResolvedAnnotationLayouts(
       measureFontRunOnWeb,
       2
     );
-    const measureAndPlaceForWrapWidth = (candWrapWidth: number) => {
+    const measureAndPlaceForWrapWidth = (candWrapWidth: number, includeExplanation = true) => {
       const candExplMetrics = wrapMixedLanguageRuns(
-        ann.explanation,
+        includeExplanation ? ann.explanation : '',
         'explanation',
         explFontSize,
         candWrapWidth,
@@ -684,7 +815,7 @@ function buildResolvedAnnotationLayouts(
         ? firstBaseline + headerLineCount * headerLineStep - Math.round(headerFontSize * 0.45) +
           explGapTop + (candExplMetrics.lines.length - 1) * explLineHeight + explFontSize * 0.36
         : 0;
-      const mHeight = Math.max(64, Math.ceil(Math.max(headerBottom, explBottom) + 8));
+      const mHeight = Math.max(includeExplanation ? 64 : 36, Math.ceil(Math.max(headerBottom, explBottom) + 8));
       const candPlaced = computeCollisionFreePlacement({
         targetBox: ann.target_geometry,
         desiredWidth: mWidth,
@@ -703,39 +834,26 @@ function buildResolvedAnnotationLayouts(
         cloudSeed: ann.cloud_seed ?? 1,
         resolvedCloud: cloud,
       });
-      let inkOverlapScore = 0;
-      for (const sb of occupied) {
-        const ox = Math.max(
-          0,
-          Math.min(candPlaced.noteBox.maxX, sb.maxX) - Math.max(candPlaced.noteBox.minX, sb.minX)
-        );
-        const oy = Math.max(
-          0,
-          Math.min(candPlaced.noteBox.maxY, sb.maxY) - Math.max(candPlaced.noteBox.minY, sb.minY)
-        );
-        inkOverlapScore += ox * oy;
-      }
       return {
         explMetrics: candExplMetrics,
         placed: candPlaced,
-        inkOverlapScore,
+        visible: fitsViewport(candPlaced.noteBox) &&
+          !occupied.some((box) => boxesIntersect(candPlaced.noteBox, box, 2)) &&
+          (!resolvedCloud.visible || !boxesIntersect(candPlaced.noteBox, cloud.outerBounds, 2)),
       };
     };
 
     let chosen = measureAndPlaceForWrapWidth(explWrapWidth);
     const widerFallbackWidth = Math.min(580, availSafeW > 0 ? availSafeW : 560);
-    if (chosen.inkOverlapScore > 0 && !isNarrowPhone && widerFallbackWidth > explWrapWidth + 40) {
+    if (!chosen.visible && !isNarrowPhone && widerFallbackWidth > explWrapWidth + 40) {
       const widerCandidate = measureAndPlaceForWrapWidth(widerFallbackWidth);
-      if (widerCandidate.inkOverlapScore < chosen.inkOverlapScore) {
-        chosen = widerCandidate;
-      }
+      if (widerCandidate.visible) chosen = widerCandidate;
     }
-
-    const { explMetrics, placed } = chosen;
-
-    const noteVisible = fitsViewport(placed.noteBox) &&
-      !occupied.some((box) => boxesIntersect(placed.noteBox, box, 2)) &&
-      (!resolvedCloud.visible || !boxesIntersect(placed.noteBox, cloud.outerBounds, 2));
+    if (!chosen.visible) {
+      const compactNote = measureAndPlaceForWrapWidth(explWrapWidth, false);
+      if (compactNote.visible) chosen = compactNote;
+    }
+    const { explMetrics, placed, visible: noteVisible } = chosen;
     if (noteVisible) placedNotes.push(placed.noteBox);
     const textBaseX = placed.noteBox.minX + 8;
     const textBaseY = placed.noteBox.minY + Math.round(headerFontSize * 1.08);
@@ -747,6 +865,7 @@ function buildResolvedAnnotationLayouts(
       cloud,
       cloudVisible: resolvedCloud.visible,
       noteVisible,
+      offscreenDirection,
       headerFontSize,
       explFontSize,
       explLineHeight,
@@ -759,11 +878,45 @@ function buildResolvedAnnotationLayouts(
   }
 
   const existingRoutes: WonderAnnotation['arrow_path'][] = [];
+  const markers: WonderBBox[] = [];
+  for (const ann of ordered) {
+    const layout = layoutMap[ann.annotation_id];
+    if (layout.cloudVisible) { layout.placementReason = 'CLOUD'; continue; }
+    if (ann.severity !== 'error') continue;
+    const anchors = new Set(ann.source_stroke_ids);
+    if (!anchors.size || [...anchors].some((id) => !strokes.some((stroke) => stroke.id === id))) {
+      layout.noteVisible = false;
+      layout.placementReason = 'GROUNDING_UNAVAILABLE';
+      continue;
+    }
+    const target = ann.target_geometry;
+    const inset = Math.min(5, target.width * 0.13);
+    const others = [
+      ...strokeBoxes, ...visibleClouds.map(([, item]) => item.geometry.outerBounds),
+      ...teachingBoxes, ...uiOverlayBlockers, ...placedNotes, ...markers,
+      ...(activeWritingBox ? [activeWritingBox] : []),
+    ];
+    const distances = [4, 8, 13].map((distance) => distance / Math.max(0.7, exactScale));
+    const marker = distances.flatMap((distance) => [target.maxY + distance, target.minY - distance]).map((y) => ({
+      minX: target.minX + inset, maxX: target.maxX - inset,
+      minY: y - 1.5, maxY: y + 1.5, width: target.width - inset * 2, height: 3,
+    })).find((box) => box.width >= 5 && fitsViewport(box) && !others.some((obstacle) => boxesIntersect(box, obstacle, 1)));
+    if (marker) {
+      layout.marker = marker;
+      markers.push(marker);
+      layout.placementReason = 'GROUNDED_MARKER';
+    } else if (layout.offscreenDirection && layout.noteVisible) {
+      layout.placementReason = 'OFFSCREEN_REFERENCE';
+    } else {
+      layout.noteVisible = false;
+      layout.placementReason = 'DEFERRED_COLLISION';
+    }
+  }
   for (const ann of ordered) {
     const layout = layoutMap[ann.annotation_id];
     if (!layout.cloudVisible || !layout.noteVisible) continue;
     const obstacles = [
-      ...strokeBoxes, ...wordBoxes, ...teachingBoxes, ...uiOverlayBlockers, ...placedNotes,
+      ...strokeBoxes, ...wordBoxes, ...teachingBoxes, ...uiOverlayBlockers, ...placedNotes, ...markers,
       ...visibleClouds.filter(([id]) => id !== ann.annotation_id).map(([, item]) => item.geometry.outerBounds),
       ...(activeWritingBox ? [activeWritingBox] : []),
     ];
@@ -792,6 +945,7 @@ function buildAnnotationFromServerAction(params: {
   theme: WonderThemeTokens;
   idPrefix: string;
   seedIndex: number;
+  unverifiedSuggestion?: boolean;
 }): WonderAnnotation {
   const {
     action,
@@ -807,8 +961,8 @@ function buildAnnotationFromServerAction(params: {
     idPrefix,
     seedIndex,
   } = params;
-  const isPraise = action.type === 'DRAW_CHECKMARK' || action.type === 'PRAISE';
-  const isExample = action.type === 'WRITE_EXAMPLE' || action.type === 'CREATE_EXAMPLE';
+  const isPraise = !params.unverifiedSuggestion && (action.type === 'DRAW_CHECKMARK' || action.type === 'PRAISE');
+  const isExample = params.unverifiedSuggestion || action.type === 'WRITE_EXAMPLE' || action.type === 'CREATE_EXAMPLE';
   const isCorrection =
     !isPraise &&
     !isExample &&
@@ -1292,10 +1446,11 @@ const WonderAiChalkOverlay = React.memo(function WonderAiChalkOverlay({
             const arrowSlice = sliceArrowPathAtProgress(resolvedArrow, anim.arrow);
             const accent = ann.visual_style.accentColor;
 
-            const corrLabel =
+            const label =
               ann.severity === 'error' && ann.suggested_correction
                 ? `${ann.target_text} → ${ann.suggested_correction}`
                 : ann.suggested_correction || ann.target_text;
+            const corrLabel = layout?.offscreenDirection ? `${layout.offscreenDirection} ${label}` : label;
             const visibleCorr = sliceMixedLanguageReveal(corrLabel, anim.correction, false);
 
             const vScale = Math.max(0.35, board.viewport.scale || 1);
@@ -1380,7 +1535,6 @@ const WonderAiChalkOverlay = React.memo(function WonderAiChalkOverlay({
             const handleAnnClick = () => {
               if (!anim.completed && !override) {
                 skipAnnotationAnim(ann.annotation_id);
-                return;
               }
               onSelectNote(selectedNoteId === ann.annotation_id ? null : ann.annotation_id);
             };
@@ -1415,6 +1569,8 @@ const WonderAiChalkOverlay = React.memo(function WonderAiChalkOverlay({
                     fontSize: 20,
                     fontWeight: '700',
                     fontFamily: FONT_CHALK,
+                    style: { pointerEvents: 'auto', cursor: 'pointer' },
+                    onClick: handleAnnClick,
                   },
                   renderRunTspans(tickLabel, 'correction', 20)
                 )
@@ -1432,6 +1588,7 @@ const WonderAiChalkOverlay = React.memo(function WonderAiChalkOverlay({
                 'data-stable-key': ann.stable_key,
                 'data-anim-cloud': anim.cloud.toFixed(2),
                 'data-anim-arrow': anim.arrow.toFixed(2),
+                'data-placement-reason': layout?.placementReason,
               },
               // Continuous non-filled organic chalk cloud outline (pastel chalk stroke + subtle under-glow texture)
               board.chalkTextureEnabled &&
@@ -1457,6 +1614,23 @@ const WonderAiChalkOverlay = React.memo(function WonderAiChalkOverlay({
                 strokeLinejoin: 'round',
                 style: { pointerEvents: 'stroke', cursor: 'pointer' },
                 onClick: handleAnnClick,
+              }),
+              layout?.marker && anim.cloud > 0 && React.createElement('line', {
+                'data-testid': `target-marker-${ann.annotation_id}`,
+                x1: layout.marker.minX,
+                x2: layout.marker.minX + layout.marker.width * anim.cloud,
+                y1: (layout.marker.minY + layout.marker.maxY) / 2,
+                y2: (layout.marker.minY + layout.marker.maxY) / 2,
+                stroke: accent, strokeWidth: selectedNoteId === ann.annotation_id ? 4 : 2.5, strokeLinecap: 'round',
+                role: 'button', tabIndex: 0, 'aria-label': `Xem ghi chú cho ${ann.target_text}`,
+                style: { pointerEvents: 'stroke', cursor: 'pointer' },
+                onClick: handleAnnClick,
+                onKeyDown: (event: React.KeyboardEvent) => {
+                  if (event.key === 'Enter' || event.key === ' ') {
+                    event.preventDefault();
+                    handleAnnClick();
+                  }
+                },
               }),
               // Curved continuous chalk arrow (guaranteed outside note box)
               arrowSlice.shaftPath.length > 0 &&
@@ -1694,16 +1868,33 @@ const WonderAiChalkOverlay = React.memo(function WonderAiChalkOverlay({
         (() => {
           const ann = activeAnnotations.find((a) => a.annotation_id === selectedNoteId);
           if (!ann) return null;
-          const noteGeo = resolvedLayoutByAnnId[ann.annotation_id]?.noteBox ?? ann.note_geometry;
+          const layout = resolvedLayoutByAnnId[ann.annotation_id];
+          const noteGeo = layout?.noteBox ?? ann.note_geometry;
           const left = noteGeo.minX * board.viewport.scale + board.viewport.offsetX;
           const top = (noteGeo.minY - 38) * board.viewport.scale + board.viewport.offsetY;
+          const showDetails = !layout?.noteVisible || ann.severity === 'praise';
           return (
             <View
               style={[
                 styles.tapActionBar,
-                { left: Math.max(12, left), top: Math.max(8, top), backgroundColor: theme.uiSurfaceHex },
+                showDetails
+                  ? { left: 12, top: 12, maxWidth: 320, flexWrap: 'wrap', backgroundColor: theme.uiSurfaceHex }
+                  : { left: Math.max(12, left), top: Math.max(8, top), backgroundColor: theme.uiSurfaceHex },
               ]}
             >
+              {showDetails && (
+                <View style={{ width: '100%', paddingHorizontal: 6 }}>
+                  <Text style={styles.popoverTitle}>{ann.target_text}{ann.suggested_correction && ann.severity === 'error'
+                    ? ` → ${ann.suggested_correction}` : ''}</Text>
+                  <Text style={styles.popoverNote}>{ann.explanation}</Text>
+                </View>
+              )}
+              <Pressable
+                style={styles.tapActionBtn}
+                onPress={() => onSelectNote(null)}
+              >
+                <Text style={[styles.tapActionText, { color: theme.uiTextHex }]}>Đóng</Text>
+              </Pressable>
               <Pressable
                 style={styles.tapActionBtn}
                 onPress={() => speakKorean(ann.suggested_correction || ann.target_text)}
@@ -1728,18 +1919,20 @@ const WonderAiChalkOverlay = React.memo(function WonderAiChalkOverlay({
 
 export function WonderBoardScreen({
   aiProfile,
+  topicExposure,
+  curriculumCue,
+  onDismissCurriculumCue,
   sidebarCollapsed,
   onToggleSidebar,
   onRecordLearningEvents,
   incomingTalkPayload = null,
   onConsumeTalkPayload,
+  enableSampleExport,
 }: WonderBoardScreenProps) {
   const { width: winWidth, height: winHeight } = useWindowDimensions();
 
-  const [boards, setBoards] = useState<WonderBoardDocument[]>(() => loadWonderBoards());
-  const [activeBoardId, setActiveBoardId] = useState<string>(() =>
-    loadActiveBoardId(loadWonderBoards())
-  );
+  const boardSession = useWonderBoards();
+  const { boards, activeBoardId, saveState } = boardSession;
   const [privacy, setPrivacy] = useState<WonderPrivacyConfig>(() =>
     loadWonderPrivacyConfig()
   );
@@ -1754,6 +1947,9 @@ export function WonderBoardScreen({
   const [inkColor, setInkColor] = useState<string>(theme.primaryInkHex);
   const [strokeWidth, setStrokeWidth] = useState<number>(3.6);
   const [toolbarCollapsed, setToolbarCollapsed] = useState(false);
+  const [showZoomChoices, setShowZoomChoices] = useState(false);
+  const [stageSize, setStageSize] = useState({ width: 0, height: 0 });
+  const [dockTop, setDockTop] = useState<number>();
 
   const [showSettingsDrawer, setShowSettingsDrawer] = useState(false);
   const [showDeferredNotes, setShowDeferredNotes] = useState(false);
@@ -1763,9 +1959,12 @@ export function WonderBoardScreen({
   const [showBoardList, setShowBoardList] = useState(false);
   const [newBoardName, setNewBoardName] = useState('');
   const [boardDraftText, setBoardDraftText] = useState('');
+  const [editingTextId, setEditingTextId] = useState<string | null>(null);
+  const editHistoryRef = useRef(new Map<string, { undo: WonderStrokeEdit[]; redo: WonderStrokeEdit[] }>());
   const [confirmTextDraft, setConfirmTextDraft] = useState('');
   const [showConfirmInput, setShowConfirmInput] = useState(false);
   const [showDevCropPreview, setShowDevCropPreview] = useState(false);
+  const [showRecognitionText, setShowRecognitionText] = useState(false);
   const [serverHealth, setServerHealth] = useState<WonderServerHealth | null>(null);
   const serverHealthRef = useRef<WonderServerHealth | null>(null);
   serverHealthRef.current = serverHealth;
@@ -1792,6 +1991,12 @@ export function WonderBoardScreen({
   >([]);
   const recognitionDiagnosticsRef = useRef<WonderRecognitionDiagnosticEntry[]>([]);
   recognitionDiagnosticsRef.current = recognitionDiagnostics;
+  const [regionTrace, setRegionTrace] = useState<RegionAnalysisTrace[]>([]);
+  const regionTraceRef = useRef(regionTrace);
+  regionTraceRef.current = regionTrace;
+  const deliveredTutorKeys = useRef(new Set<string>());
+  const analysisSession = useRef(`board-session-${Date.now()}`);
+  const requestSequence = useRef(0);
 
   useEffect(() => {
     if (Platform.OS !== 'web') return;
@@ -1853,7 +2058,8 @@ export function WonderBoardScreen({
         winWidth,
         winHeight,
         activeSidebarWidth,
-        toolbarCollapsed
+        toolbarCollapsed,
+        { ...stageSize, dockTop }
       ),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [
@@ -1868,6 +2074,8 @@ export function WonderBoardScreen({
       board.viewport.offsetY,
       board.viewport.scale,
       fontEpoch,
+      dockTop,
+      stageSize,
       toolbarCollapsed,
       winHeight,
       winWidth,
@@ -1876,28 +2084,38 @@ export function WonderBoardScreen({
 
   const canvasRef = useRef<WebCanvasElementLike | null>(null);
   const activeStrokeRef = useRef<WonderStroke | null>(null);
+  const strokeFrameRef = useRef<{ left: number; top: number; viewport: WonderBoardDocument['viewport'] } | null>(null);
   const activeTouchPointsRef = useRef<Map<number, { x: number; y: number }>>(new Map());
   const pinchStateRef = useRef<{ dist: number; cx: number; cy: number } | null>(null);
   const panAnchorRef = useRef<{ x: number; y: number; origX: number; origY: number } | null>(
     null
   );
-  const dragMoveAnchorRef = useRef<{ x: number; y: number; dx: number; dy: number } | null>(
+  const dragMoveAnchorRef = useRef<{ x: number; y: number; dx: number; dy: number; ids: Set<string>; boardId: string } | null>(
     null
   );
   const rafHandleRef = useRef<number | null>(null);
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const queuedAnalysisRef = useRef<{ boardId: string; revision: number } | null>(null);
   const recentStrokeTimesRef = useRef<number[]>([]);
   const writingCadenceMsRef = useRef<number>(650);
   const analysisAbortRef = useRef<AbortController | null>(null);
   const visionCacheRef = useRef<WonderRecognitionCache>(new WonderRecognitionCache(64));
   const privacyRef = useRef<WonderPrivacyConfig>(privacy);
-  const isCloudAllowed = () => privacyRef.current.allowCloudAi;
+  const draftCueRef = useRef(curriculumCue);
+  draftCueRef.current = curriculumCue;
+  const isCloudAllowed = () => privacyRef.current.allowCloudAi && !draftCueRef.current;
+  useEffect(() => {
+    if (!curriculumCue) return;
+    analysisAbortRef.current?.abort();
+    visionCacheRef.current = new WonderRecognitionCache(64);
+  }, [curriculumCue]);
   const updatePrivacy = (next: WonderPrivacyConfig) => {
     const previous = privacyRef.current;
     if ((previous.allowCloudAi && !next.allowCloudAi) ||
         previous.gatewayUrl !== next.gatewayUrl || previous.gatewayToken !== next.gatewayToken) {
       analysisAbortRef.current?.abort();
       visionCacheRef.current = new WonderRecognitionCache(64);
+      deliveredTutorKeys.current.clear();
     }
     privacyRef.current = next;
     setPrivacy(next);
@@ -1905,15 +2123,35 @@ export function WonderBoardScreen({
   };
   const latestBoardRef = useRef<WonderBoardDocument>(board);
   latestBoardRef.current = board;
+  const lastRenderTimeRef = useRef(0);
+
+  const setRecognitionLanguage = (mode: WonderRecognitionLanguageMode) => {
+    const current = latestBoardRef.current;
+    if (mode === (current.recognitionLanguageMode ?? 'auto')) return;
+    analysisAbortRef.current?.abort();
+    const queued = queuedAnalysisRef.current;
+    if (debounceTimerRef.current) clearTimeout(debounceTimerRef.current);
+    queuedAnalysisRef.current = null;
+    const before = regionTraceRef.current;
+    const inScope = (entry: RegionAnalysisTrace) => mode === 'auto' || entry.recognition !== 'RECOGNIZED' || entry.language === mode;
+    const resume = queued?.boardId === current.id || before.some((entry) => inScope(entry) &&
+      (entry.state === 'ANALYZING' || entry.reason === 'OUTSIDE_RECOGNITION_SCOPE' &&
+        (entry.role === 'translation-request' || entry.role === 'grammar-question' || entry.role === 'language-question')));
+    updateActiveBoard((b) => ({ ...b, recognitionLanguageMode: mode, teacherState: 'OBSERVING' }));
+    setRegionTrace((entries) => entries.map((entry) => {
+      if (!inScope(entry)) return { ...entry, mode, state: 'DEFERRED', reason: 'OUTSIDE_RECOGNITION_SCOPE' };
+      if (entry.reason === 'OUTSIDE_RECOGNITION_SCOPE' || entry.state === 'ANALYZING') {
+        return { ...entry, mode, state: 'NO_FEEDBACK_NEEDED', reason: 'SCOPE_CHANGED' };
+      }
+      return { ...entry, mode };
+    }));
+    if (resume) scheduleAmbientAi(current.revision, 200);
+  };
 
   const updateActiveBoard = (updater: (prev: WonderBoardDocument) => WonderBoardDocument) => {
-    setBoards((prevList) => {
-      const next = prevList.map((item) =>
-        item.id === activeBoardId ? { ...updater(item), updatedAt: Date.now() } : item
-      );
-      saveWonderBoards(next);
-      return next;
-    });
+    const savedInSession = boardSession.updateBoard(activeBoardId, updater);
+    if (savedInSession) latestBoardRef.current = savedInSession;
+    return savedInSession;
   };
 
   const setTeacherState = (st: WonderTeacherState) => {
@@ -2029,9 +2267,11 @@ export function WonderBoardScreen({
     }
 
     // Layer 2 Original User Ink (connected smooth strokes)
-    for (const st of currentBoard.strokes) {
-      drawStrokeOnCtx(ctx, st, currentBoard.chalkTextureEnabled, currentTheme.backgroundHex);
-    }
+    const drag = dragMoveAnchorRef.current;
+    const preview = drag?.boardId === currentBoard.id
+      ? translateStrokes(currentBoard.strokes, drag.ids, drag.dx, drag.dy, currentBoard.revision)
+      : currentBoard.strokes;
+    drawBoardStrokes(ctx, preview, currentBoard.chalkTextureEnabled, currentTheme.backgroundHex);
 
     if (activeStrokeRef.current) {
       drawStrokeOnCtx(
@@ -2045,9 +2285,7 @@ export function WonderBoardScreen({
     ctx.restore();
 
     const frameMs = Math.max(1, Date.now() - t0);
-    if (Math.abs(frameMs - currentBoard.telemetry.lastRenderFrameMs) > 6) {
-      latestBoardRef.current.telemetry.lastRenderFrameMs = frameMs;
-    }
+    lastRenderTimeRef.current = frameMs;
   };
 
   const scheduleRender = () => {
@@ -2095,13 +2333,15 @@ export function WonderBoardScreen({
         (a.target_text === '내용' ||
           a.target_text === 'Chưa nhận dạng rõ' ||
           a.suggested_correction === 'Xác nhận chữ viết' ||
-          a.annotation_type === 'ambiguity_check')
+          a.annotation_type === 'ambiguity_check' ||
+          a.severity === 'praise' && a.linguistic_verdict?.verdict !== 'VERIFIED_CORRECT')
     );
     if (stalePlaceholder.length === 0) return;
     const staleIds = new Set(stalePlaceholder.map((a) => a.annotation_id));
     const updatedAnns = cur.annotations.filter((a) => !staleIds.has(a.annotation_id));
     const upgraded: WonderAnnotation[] = [];
     for (const old of stalePlaceholder) {
+      if (old.severity === 'praise') continue;
       const res = executeGestureQuery({
         board: { ...cur, annotations: updatedAnns },
         selectedStrokeIds: old.source_stroke_ids,
@@ -2115,26 +2355,35 @@ export function WonderBoardScreen({
       ...b,
       annotations: deduplicateWonderAnnotations([...updatedAnns, ...upgraded]),
     }));
-  }, [activeBoardId]);
+  }, [activeBoardId, saveState === 'OPENING']);
 
   // Living AI Continuous Recognition, Context Modeling, Reconciliation & Tutor Orchestrator V3
   const runAmbientAnalysis = async (targetRevision: number, forceReview = false) => {
+    const snapBoard = latestBoardRef.current;
+    if (snapBoard.revision !== targetRevision) return;
     if (debounceTimerRef.current) {
       clearTimeout(debounceTimerRef.current);
       debounceTimerRef.current = null;
     }
-    const snapBoard = latestBoardRef.current;
+    queuedAnalysisRef.current = null;
+    if (!forceReview && (activeStrokeRef.current || dragMoveAnchorRef.current)) {
+      scheduleAmbientAi(targetRevision, 380);
+      return;
+    }
     if (!snapBoard.aiEnabled || (snapBoard.aiMode === 'focus' && !forceReview)) {
       setTeacherState('IDLE');
       return;
     }
-    if (snapBoard.revision !== targetRevision) return;
 
     if (analysisAbortRef.current) {
       analysisAbortRef.current.abort();
     }
     const ac = typeof AbortController === 'function' ? new AbortController() : null;
     analysisAbortRef.current = ac;
+    const isCurrent = () => analysisAbortRef.current === ac && !ac?.signal.aborted &&
+      latestBoardRef.current.id === snapBoard.id && latestBoardRef.current.revision === targetRevision &&
+      latestBoardRef.current.targetLanguage === snapBoard.targetLanguage &&
+      latestBoardRef.current.recognitionLanguageMode === snapBoard.recognitionLanguageMode;
 
     setTeacherState('RECOGNIZING');
     const tRecStart = Date.now();
@@ -2147,7 +2396,7 @@ export function WonderBoardScreen({
       const hasGateway = Boolean(priv.gatewayUrl.trim());
       const devDirectProv = resolvedProv ?? 'auto';
       const visionProvider = createBrowserVisionProvider({
-        allowCloudAi: priv.allowCloudAi,
+        allowCloudAi: isCloudAllowed(),
         isCloudAllowed,
         gatewayUrl: priv.gatewayUrl,
         gatewayToken: priv.gatewayToken,
@@ -2156,9 +2405,32 @@ export function WonderBoardScreen({
         devDirectProvider: devDirectProv,
       });
 
-      const noProviderReason = !priv.allowCloudAi ? 'CLOUD_CONSENT_DISABLED'
+      const noProviderReason = !isCloudAllowed() ? 'CLOUD_CONSENT_DISABLED'
         : !visionProvider ? 'NO_VISION_CREDENTIALS'
         : undefined;
+      const effectiveBoard: WonderBoardDocument = forceReview ? { ...snapBoard, aiMode: 'review' } : snapBoard;
+      const languageMode = snapBoard.recognitionLanguageMode ?? 'auto';
+      const analyzeLocalRegions = (regions: WonderRecognitionRegion[], existing: WonderAnnotation[]) => {
+        const context = buildBoardContextModel({
+          boardId: effectiveBoard.id, revision: targetRevision, regions, strokes: effectiveBoard.strokes,
+          existingAnnotations: existing, existingTeachingCards: effectiveBoard.teachingCards,
+        });
+        return { context, result: orchestrateWonderTutor({
+          board: effectiveBoard, regions, context, existingAnnotations: existing,
+          existingTeachingCards: effectiveBoard.teachingCards, learnerProfile: aiProfile, topicExposure,
+          recordedEventKeys: new Set(effectiveBoard.recordedEventKeys ?? []),
+          previousTree: effectiveBoard.semanticTree, writingCadenceMs: writingCadenceMsRef.current,
+        }) };
+      };
+      const typedInk = snapBoard.strokes.filter((stroke) => stroke.provenance === 'typed_vector' && !stroke.deleted);
+      if (visionProvider && typedInk.length && snapBoard.strokes.some((stroke) => stroke.provenance === 'freehand_ink' && !stroke.deleted)) {
+        const typedRegions = recognizeHandwritingRegions(typedInk, snapBoard.id, targetRevision, { recognitionLanguageMode: languageMode });
+        const typedAdds = analyzeLocalRegions(typedRegions, snapBoard.annotations).result.annotationsToAdd;
+        if (typedAdds.length) updateActiveBoard((b) => b.id === snapBoard.id && b.revision === targetRevision
+          ? { ...b, annotations: deduplicateWonderAnnotations([...b.annotations, ...typedAdds]) } : b);
+      }
+      const recognitionSignal = ac && typeof AbortSignal.any === 'function' && typeof AbortSignal.timeout === 'function'
+        ? AbortSignal.any([ac.signal, AbortSignal.timeout(7000)]) : ac?.signal;
 
       const perception = await recognizeWithHybridPipeline({
         strokes: snapBoard.strokes,
@@ -2168,51 +2440,32 @@ export function WonderBoardScreen({
         cropRenderer: renderObservationWindowSnapshot,
         cache: visionCacheRef.current,
         existingRegions: snapBoard.regions,
-        visionFirst: true,
-        signal: ac?.signal,
+        visionFirst: false,
+        preferLocalWhenVerified: true,
+        signal: recognitionSignal,
         forceRecognition: forceReview,
-        bypassCache: forceReview,
+        bypassCache: false,
         maxSubRegionBudget: 2,
-        cloudConsentGranted: priv.allowCloudAi,
+        cloudConsentGranted: isCloudAllowed(),
         noProviderReason,
+        recognitionLanguageMode: languageMode,
         targetLanguage: snapBoard.targetLanguage ?? 'auto',
+        includeDiagnosticCrops: showDevCropPreview,
       });
 
       const regions = perception.regions;
-      setRecognitionDiagnostics(perception.diagnostics);
       const recLatency = Math.max(1, Date.now() - tRecStart);
 
-      if (ac?.signal.aborted || (latestBoardRef.current.id !== snapBoard.id || latestBoardRef.current.revision !== targetRevision)) {
-        return;
-      }
+      if (!isCurrent()) return;
+      setRecognitionDiagnostics(perception.diagnostics);
 
       const dirty = computeDirtyRegions(snapBoard.regions, regions);
-      const hasInProgress = regions.some((r) => r.completeness === 'in_progress');
-      if (
-        !forceReview &&
-        hasInProgress &&
-        regions.every((r) => r.completeness === 'in_progress')
-      ) {
-        updateActiveBoard((b) => ({
-          ...b,
-          regions,
-          teacherState: 'WAITING_FOR_CONTEXT',
-          telemetry: {
-            ...b.telemetry,
-            lastRecognitionLatencyMs: recLatency,
-            lastSegmentationMs: perception.segmentationMs,
-            lastLocalRecognitionMs: perception.localRecognitionMs,
-            lastCloudRecognitionMs: perception.cloudRecognitionMs,
-            apiCallCount: b.telemetry.apiCallCount + perception.apiCallsMade,
-          },
-        }));
-        return;
-      }
 
       // If user only moved strokes via lasso (geometryOnly), update geometry without replaying animations!
       if (
         dirty.dirtyRegionIds.length === 0 &&
         dirty.geometryOnlyRegionIds.length > 0 &&
+        !regionTraceRef.current.some((entry) => entry.state === 'ANALYZING') &&
         !forceReview
       ) {
         updateActiveBoard((b) => ({
@@ -2226,9 +2479,6 @@ export function WonderBoardScreen({
 
       setTeacherState('ANALYZING');
       const tAiStart = Date.now();
-      const effectiveBoard: WonderBoardDocument = forceReview
-        ? { ...snapBoard, aiMode: 'review' }
-        : snapBoard;
 
       const reconciled = reconcileAnnotationsWithStrokes(
         snapBoard.annotations,
@@ -2236,26 +2486,7 @@ export function WonderBoardScreen({
         regions
       );
 
-      const boardContext = buildBoardContextModel({
-        boardId: effectiveBoard.id,
-        revision: targetRevision,
-        regions,
-        strokes: effectiveBoard.strokes,
-        existingAnnotations: reconciled,
-        existingTeachingCards: effectiveBoard.teachingCards,
-      });
-
-      const tutorRes = orchestrateWonderTutor({
-        board: effectiveBoard,
-        regions,
-        context: boardContext,
-        existingAnnotations: reconciled,
-        existingTeachingCards: effectiveBoard.teachingCards,
-        learnerProfile: aiProfile,
-        recordedEventKeys: new Set(effectiveBoard.recordedEventKeys ?? []),
-        previousTree: effectiveBoard.semanticTree,
-        writingCadenceMs: writingCadenceMsRef.current,
-      });
+      const { context: boardContext, result: tutorRes } = analyzeLocalRegions(regions, reconciled);
 
       const aiLatency = Math.max(1, Date.now() - tAiStart);
 
@@ -2263,102 +2494,54 @@ export function WonderBoardScreen({
         return;
       }
 
-      // Consult /api/wonder/tutor (server-side DeepSeek / Gemini / OpenAI) on recognized regions
-      // unless deterministic SLA engine already raised a concrete error, teaching card, or demo.
-      let serverAnnotationsToAdd: WonderAnnotation[] = [];
-      let serverTutorCalled = false;
-      const recognizedRegionsForServer = regions.filter((r) => {
-        if (tutorRes.practiceByRegionId[r.regionId]) return false;
-        if (
-          !(r.recognitionStatus === 'RECOGNIZED' || r.recognitionStatus === 'PARTIALLY_RECOGNIZED') ||
-          r.recognizedText.trim().length === 0 ||
-          r.completeness !== 'complete'
-        ) {
-          return false;
+      const localAnnotations = [...reconciled, ...tutorRes.annotationsToAdd].filter((ann) =>
+        ann.status === 'active' && !tutorRes.retractedAnnotationIds.includes(ann.annotation_id) &&
+        !tutorRes.resolvedAnnotationIds.includes(ann.annotation_id));
+      const getSourceKey = (region: WonderRecognitionRegion) =>
+        JSON.stringify([snapBoard.id, languageMode, snapBoard.targetLanguage, [...region.strokeIds].sort(), region.recognizedText]);
+      const traces = regions.map((region): RegionAnalysisTrace => {
+        const role = getWonderRegionRole(region);
+        const diagnostic = perception.diagnostics.find((entry) => entry.regionId === region.regionId);
+        const sources = snapBoard.strokes.filter((stroke) => region.strokeIds.includes(stroke.id));
+        const linked = localAnnotations.filter((ann) => ann.source_stroke_ids.some((id) => region.strokeIds.includes(id)));
+        const verdict: RegionAnalysisTrace['verdict'] = !isWonderRegionInRecognitionScope(region, languageMode) || role === 'non-text'
+          ? 'NOT_APPLICABLE' : linked.some((ann) => ann.linguistic_verdict?.verdict === 'VERIFIED_ERROR')
+            ? 'VERIFIED_ERROR' : linked.some((ann) => ann.linguistic_verdict?.verdict === 'VERIFIED_CORRECT')
+              ? 'VERIFIED_CORRECT' : 'UNVERIFIED';
+        const lastStroke = sources.reduce((latest, stroke) => Math.max(latest, stroke.points.at(-1)?.t ?? stroke.createdAt), 0);
+        const base = {
+          regionId: region.regionId, boardRevision: targetRevision, contentRevision: region.contentRevision,
+          recognitionRevision: region.revision, inputModality: region.inputModality ?? region.provenance,
+          language: region.language, recognition: region.recognitionStatus, role, mode: languageMode,
+          verdict,
+          sourceHash: hashString(getSourceKey(region)),
+          strokeCount: sources.length, pointCount: sources.reduce((count, stroke) => count + stroke.points.length, 0),
+          characterGroups: new Set(region.characterSpans.map((span) => JSON.stringify([...span.strokeIds].sort()))).size,
+          script: region.script ?? 'unknown', languageCandidates: region.languageCandidates ?? [],
+          recognitionMethod: region.providerId, recognitionReason: diagnostic?.fallbackReason ?? region.recognitionStatus,
+          confidenceKind: region.provenance === 'typed_vector' || region.provenance === 'user_confirmed'
+            ? 'known-input' as const : 'heuristic-unverified' as const,
+          recognitionElapsedMs: recLatency, analysisElapsedMs: aiLatency,
+          sinceLastStrokeMs: lastStroke > 0 ? Math.max(0, Date.now() - lastStroke) : null,
+          visionAttempted: Boolean(diagnostic?.requestAttempted),
+          visionEligible: Boolean(visionProvider && isCloudAllowed() && region.provenance === 'freehand_ink' &&
+            (diagnostic?.requestAttempted || (region.recognitionStatus !== 'RECOGNIZED' && region.recognitionStatus !== 'NON_TEXT'))),
+        };
+        if (!isWonderRegionInRecognitionScope(region, languageMode)) {
+          return { ...base, state: 'DEFERRED', reason: 'OUTSIDE_RECOGNITION_SCOPE' };
         }
-        const sentNode = tutorRes.semanticTree.nodes.find((n) => n.id === `sent_${r.regionId}`);
-        if (sentNode && selectInterventionGranularity(sentNode, effectiveBoard) === 'SILENT_OBSERVE') {
-          return false;
+        if (role === 'uncertain') {
+          return { ...base, state: 'UNCERTAIN', reason: region.completeness === 'in_progress' ? 'CONTINUE_WRITING' : 'UNVERIFIED_RECOGNITION' };
         }
-        return true;
+        if (linked.length) {
+          return { ...base, state: 'ANNOTATED', reason: 'LOCAL_FEEDBACK_GROUNDED' };
+        }
+        if (tutorRes.deferredActions.some((action) => action.sourceRegionIds.includes(region.regionId))) {
+          return { ...base, state: 'DEFERRED', reason: 'GUIDANCE_BUDGET' };
+        }
+        return { ...base, state: 'NO_FEEDBACK_NEEDED', reason: role === 'practice' ? 'LOCAL_RULES_NO_MATCH' : 'CONTEXT_RETAINED' };
       });
-      const localHandledStrokeIds = new Set(
-        [...reconciled.filter((a) => a.status === 'active'), ...tutorRes.annotationsToAdd]
-          .filter(
-            (a) =>
-              a.severity === 'error' ||
-              a.severity === 'praise' ||
-              a.annotation_id.startsWith('srv_')
-          )
-          .flatMap((a) => a.source_stroke_ids)
-      );
-      const regionsNeedingServerTutor = recognizedRegionsForServer.filter((r) => {
-        const alreadyCovered = r.strokeIds.some((id) => localHandledStrokeIds.has(id));
-        if (alreadyCovered) return false;
-        const coveredByTeachingCard =
-          !forceReview &&
-          tutorRes.teachingCardsToAdd.some((c) => c.sourceRevision === r.revision) &&
-          recognizedRegionsForServer.length === 1;
-        return !coveredByTeachingCard;
-      });
-      const canCallServerTutor =
-        isCloudAllowed() && (Boolean(serverHealthRef.current?.tutorReady) || Boolean(priv.gatewayUrl.trim()));
-      if (canCallServerTutor && regionsNeedingServerTutor.length > 0) {
-        serverTutorCalled = true;
-        const serverTutor = await requestWonderServerTutor({
-          isCloudAllowed,
-          regions: regionsNeedingServerTutor.map((r) => ({
-            regionId: r.regionId,
-            recognizedText: r.recognizedText,
-            language: r.language,
-          })),
-          guidanceLevel: effectiveBoard.guidanceLevel ?? 'guided',
-          targetLanguage: effectiveBoard.targetLanguage ?? 'auto',
-          intent: forceReview ? 'grammar_check' : 'ambient',
-          revision: targetRevision,
-          conversationMemory: effectiveBoard.conversationMemory ?? [],
-          stream: true,
-          gatewayUrl: priv.gatewayUrl,
-          gatewayToken: priv.gatewayToken,
-          signal: ac?.signal,
-        });
-        if (ac?.signal.aborted || (latestBoardRef.current.id !== snapBoard.id || latestBoardRef.current.revision !== targetRevision)) {
-          return;
-        }
-        const alreadyOccupied = [
-          ...reconciled.filter((a) => a.status === 'active').map((a) => a.note_geometry),
-          ...effectiveBoard.teachingCards.map((c) => c.geometry),
-        ];
-        serverAnnotationsToAdd = serverTutor.actions
-          .filter(
-            (act) =>
-              act.type !== 'WAIT' &&
-              act.type !== 'RETRACT_ANNOTATION' &&
-              act.targetText.length > 0 &&
-              (act.explanation.length > 0 || act.hint.length > 0 || act.suggestedCorrection.length > 0)
-          )
-          .slice(0, 6)
-          .flatMap((act, idx) => {
-            const target = resolveWonderAnnotationTarget(regionsNeedingServerTutor, act, targetRevision);
-            if (!target) return [];
-            return [
-              buildAnnotationFromServerAction({
-                action: act,
-                boardId: effectiveBoard.id,
-                revision: targetRevision,
-                targetBox: target.bbox,
-                targetStrokeIds: target.strokeIds,
-                recognizedText: target.region.recognizedText,
-                startIndex: target.startIndex,
-                endIndex: target.endIndex,
-                occupiedBoxes: alreadyOccupied,
-                theme,
-                idPrefix: 'srv_ann',
-                seedIndex: idx,
-              }),
-            ];
-          });
-      }
+      setRegionTrace(traces);
 
       if (tutorRes.newEvents.length > 0) {
         onRecordLearningEvents(tutorRes.newEvents.map((event) =>
@@ -2368,7 +2551,7 @@ export function WonderBoardScreen({
       setRecognitionDiagnostics(
         perception.diagnostics.map((d) => {
           const activity = tutorRes.practiceByRegionId[d.regionId];
-          const matchingAnns = [...reconciled, ...tutorRes.annotationsToAdd, ...serverAnnotationsToAdd].filter((a) =>
+          const matchingAnns = localAnnotations.filter((a) =>
             a.status === 'active' && !tutorRes.retractedAnnotationIds.includes(a.annotation_id) &&
             !tutorRes.resolvedAnnotationIds.includes(a.annotation_id) &&
             (d.sourceStrokeIds?.some((sid) => a.source_stroke_ids.includes(sid)) ||
@@ -2396,6 +2579,7 @@ export function WonderBoardScreen({
       );
 
       updateActiveBoard((b) => {
+        if (b.id !== snapBoard.id || b.revision !== targetRevision) return b;
         const resolvedSet = new Set(tutorRes.resolvedAnnotationIds);
         const retractedSet = new Set(tutorRes.retractedAnnotationIds);
         const mergedAnnotations = reconcileAnnotationsWithStrokes(
@@ -2422,16 +2606,7 @@ export function WonderBoardScreen({
             .filter((a) => a.status === 'active' || a.status === 'dismissed')
             .map((a) => a.stable_key)
         );
-        const serverStrokeIds = new Set(serverAnnotationsToAdd.flatMap((a) => a.source_stroke_ids));
-        const filteredLocalAdds =
-          serverAnnotationsToAdd.length > 0
-            ? tutorRes.annotationsToAdd.filter(
-                (a) =>
-                  a.severity === 'error' ||
-                  !a.source_stroke_ids.some((id) => serverStrokeIds.has(id))
-              )
-            : tutorRes.annotationsToAdd;
-        const uniqueNew = [...filteredLocalAdds, ...serverAnnotationsToAdd].filter(
+        const uniqueNew = tutorRes.annotationsToAdd.filter(
           (a) => !existingKeys.has(a.stable_key)
         );
         let nextMemory = b.conversationMemory ?? [];
@@ -2474,17 +2649,100 @@ export function WonderBoardScreen({
           events: [...b.events, ...tutorRes.newEvents].slice(-120),
           telemetry: {
             ...b.telemetry,
+            lastRenderFrameMs: lastRenderTimeRef.current,
             lastRecognitionLatencyMs: recLatency,
             lastAiLatencyMs: aiLatency,
             lastSegmentationMs: perception.segmentationMs,
             lastLocalRecognitionMs: perception.localRecognitionMs,
             lastCloudRecognitionMs: perception.cloudRecognitionMs,
             lastLinguisticAnalysisMs: aiLatency,
-            apiCallCount: b.telemetry.apiCallCount + perception.apiCallsMade + (serverTutorCalled ? 1 : 0),
+            apiCallCount: b.telemetry.apiCallCount + perception.apiCallsMade,
           },
         };
       });
+      const providerConfigured = aiBackendLabel || (priv.gatewayUrl.trim() ? 'Gateway' : '');
+      const patchTrace = (regionId: string, patch: Partial<RegionAnalysisTrace>) => {
+        if (!isCurrent()) return;
+        setRegionTrace((previous) => previous.map((entry) =>
+          entry.boardRevision === targetRevision && entry.regionId === regionId ? { ...entry, ...patch } : entry));
+      };
+      const candidates = regions.filter((region, index) => {
+        const entry = traces[index];
+        if (entry.state !== 'NO_FEEDBACK_NEEDED' || region.recognitionStatus !== 'RECOGNIZED' ||
+            region.completeness !== 'complete' || tutorRes.practiceByRegionId[region.regionId]) return false;
+        if (deliveredTutorKeys.current.has(getSourceKey(region))) return false;
+        if (entry.role === 'translation-request' || entry.role === 'grammar-question') return true;
+        const node = tutorRes.semanticTree.nodes.find((item) => item.id === `sent_${region.regionId}`);
+        return entry.role === 'practice' && region.spans.length > 1 &&
+          (!node || selectInterventionGranularity(node, effectiveBoard) !== 'SILENT_OBSERVE');
+      });
+      for (const region of candidates.slice(6)) {
+        patchTrace(region.regionId, { state: 'DEFERRED', reason: 'TUTOR_BUDGET' });
+      }
+      for (const region of candidates.slice(0, 6)) {
+        const role = getWonderRegionRole(region);
+        const key = getSourceKey(region);
+        if (!isCloudAllowed() || !(serverHealthRef.current?.tutorReady || priv.gatewayUrl.trim())) {
+          if (role !== 'practice') patchTrace(region.regionId, { state: 'DEFERRED', reason: isCloudAllowed() ? 'TUTOR_UNAVAILABLE' : 'LOCAL_TUTOR_LIMIT' });
+          continue;
+        }
+        const envelope = Object.freeze({
+          sessionId: analysisSession.current, requestId: `${analysisSession.current}-${++requestSequence.current}`,
+          regionId: region.regionId, contentRevision: region.contentRevision, recognitionRevision: region.revision,
+          languageMode, sourceHash: hashString(key), providerConfigured,
+        });
+        patchTrace(region.regionId, { state: 'ANALYZING', reason: 'TUTOR_REQUESTED', requestId: envelope.requestId,
+          providerConfigured, modelConfigured: serverHealthRef.current?.tutorModels?.[providerConfigured.toLowerCase()] ?? undefined });
+        const requestSignal = ac && typeof AbortSignal.any === 'function' && typeof AbortSignal.timeout === 'function'
+          ? AbortSignal.any([ac.signal, AbortSignal.timeout(12000)]) : ac?.signal;
+        void requestWonderServerTutor({
+          isCloudAllowed, regions: [{ regionId: region.regionId, recognizedText: region.recognizedText, language: region.language }],
+          guidanceLevel: effectiveBoard.guidanceLevel ?? 'guided', targetLanguage: effectiveBoard.targetLanguage ?? 'auto',
+          intent: role === 'translation-request' ? 'translate' : role === 'grammar-question' ? 'explain' : forceReview ? 'grammar_check' : 'ambient',
+          revision: targetRevision, stream: true, gatewayUrl: priv.gatewayUrl, gatewayToken: priv.gatewayToken,
+          signal: requestSignal, envelope,
+        }).then((reply) => {
+          if (!isCurrent() || !isCloudAllowed()) return;
+          if (reply.providerId.startsWith('unavailable') || reply.providerId === 'offline') {
+            patchTrace(region.regionId, { state: 'FAILED', reason: 'TUTOR_UNAVAILABLE', providerResponse: reply.providerId });
+            return;
+          }
+          const grounded = reply.actions.slice(0, 6).flatMap((action) => {
+            if (action.type === 'WAIT' || action.type === 'RETRACT_ANNOTATION' || action.type === 'PRAISE' || action.type === 'DRAW_CHECKMARK' ||
+                (!action.explanation && !action.hint && !action.suggestedCorrection)) return [];
+            const target = resolveWonderAnnotationTarget([region], action, targetRevision);
+            return target ? [{ action, target }] : [];
+          });
+          if (reply.actions.length === 0 || grounded.length > 0) {
+            deliveredTutorKeys.current.add(key);
+            if (deliveredTutorKeys.current.size > 96) deliveredTutorKeys.current.delete(deliveredTutorKeys.current.values().next().value!);
+          }
+          patchTrace(region.regionId, { state: grounded.length > 0 ? 'ANNOTATED' : 'NO_FEEDBACK_NEEDED',
+            reason: grounded.length > 0 ? 'GROUNDED_PROVIDER_SUGGESTION' : reply.actions.length > 0 ? 'PROVIDER_ACTION_REJECTED' : 'PROVIDER_NO_ACTION',
+            providerResponse: reply.providerId, acceptedActions: grounded.length, rejectedActions: reply.actions.length - grounded.length });
+          updateActiveBoard((b) => {
+            if (b.id !== snapBoard.id || b.revision !== targetRevision) return b;
+            const occupied = [...b.strokes.filter((stroke) => !stroke.deleted).map((stroke) => stroke.bbox),
+              ...b.annotations.filter((ann) => ann.status === 'active').map((ann) => ann.note_geometry),
+              ...b.teachingCards.map((card) => card.geometry)];
+            const mapped = grounded.map(({ action, target }, index) => {
+              const annotation = buildAnnotationFromServerAction({
+                action: action.type === 'MARK_GRAMMAR_ERROR' || action.type === 'WRITE_CORRECTION'
+                  ? { ...action, type: 'PROVIDE_HINT' } : action,
+                boardId: b.id, revision: targetRevision, targetBox: target.bbox, targetStrokeIds: target.strokeIds,
+                recognizedText: region.recognizedText, startIndex: target.startIndex, endIndex: target.endIndex,
+                occupiedBoxes: occupied, theme, idPrefix: `srv_ann_${envelope.requestId}`, seedIndex: index,
+                unverifiedSuggestion: true,
+              });
+              return annotation;
+            });
+            return { ...b, annotations: deduplicateWonderAnnotations([...b.annotations, ...mapped]),
+              telemetry: { ...b.telemetry, apiCallCount: b.telemetry.apiCallCount + 1 } };
+          });
+        });
+      }
     } catch {
+      if (!isCurrent()) return;
       updateActiveBoard((b) => ({
         ...b,
         teacherState: 'OBSERVING',
@@ -2497,10 +2755,31 @@ export function WonderBoardScreen({
     if (debounceTimerRef.current) {
       clearTimeout(debounceTimerRef.current);
     }
+    const boardId = latestBoardRef.current.id;
+    queuedAnalysisRef.current = { boardId, revision: revisionAfterCommit };
     debounceTimerRef.current = setTimeout(() => {
-      runAmbientAnalysis(revisionAfterCommit);
+      if (latestBoardRef.current.id === boardId) void runAmbientAnalysis(revisionAfterCommit);
     }, adaptiveDelayMs);
   };
+
+  useEffect(() => {
+    analysisAbortRef.current?.abort();
+    const queued = queuedAnalysisRef.current;
+    if (!board.aiEnabled || board.aiMode === 'focus' || !board.strokes.some((stroke) => !stroke.deleted)) {
+      if (debounceTimerRef.current) clearTimeout(debounceTimerRef.current);
+      queuedAnalysisRef.current = null;
+      setRegionTrace([]);
+      return;
+    }
+    if (queued?.boardId === board.id && queued.revision === board.revision) return;
+    scheduleAmbientAi(board.revision, 450);
+  }, [board.id, board.revision, board.aiEnabled, board.aiMode, saveState === 'OPENING',
+    board.targetLanguage, showDevCropPreview, privacy.allowCloudAi, privacy.gatewayUrl, privacy.gatewayToken, curriculumCue]);
+
+  useEffect(() => () => {
+    analysisAbortRef.current?.abort();
+    if (debounceTimerRef.current) clearTimeout(debounceTimerRef.current);
+  }, []);
 
   const screenToWorld = (clientX: number, clientY: number): { x: number; y: number } => {
     const canvas = canvasRef.current;
@@ -2514,6 +2793,8 @@ export function WonderBoardScreen({
       y: (sy - offsetY) / scale,
     };
   };
+
+  const pendingNotePointer = useRef<WebPointerEventLike | null>(null);
 
   const handlePointerDown = (rawEvent: WebPointerEventLike) => {
     const ev = rawEvent.nativeEvent ?? rawEvent;
@@ -2573,7 +2854,7 @@ export function WonderBoardScreen({
         worldPt.y >= selUnion.minY - 10 &&
         worldPt.y <= selUnion.maxY + 10
       ) {
-        dragMoveAnchorRef.current = { x: worldPt.x, y: worldPt.y, dx: 0, dy: 0 };
+        dragMoveAnchorRef.current = { x: worldPt.x, y: worldPt.y, dx: 0, dy: 0, ids: selSet, boardId: latestBoardRef.current.id };
         return;
       }
       setSelectedStrokeIds([]);
@@ -2596,19 +2877,14 @@ export function WonderBoardScreen({
             worldPt.y <= s.bbox.maxY + 12
         );
       if (hitStroke) {
-        const nextRev = latestBoardRef.current.revision + 1;
-        updateActiveBoard((b) => {
-          const nextStrokes = b.strokes.map((s) =>
-            s.id === hitStroke.id ? { ...s, deleted: true, revision: nextRev } : s
-          );
-          return {
-            ...b,
-            revision: nextRev,
-            strokes: nextStrokes,
-            annotations: reconcileAnnotationsWithStrokes(b.annotations, nextStrokes),
-          };
-        });
-        scheduleAmbientAi(nextRev, 900);
+        const typedId = getWonderTextObjectId(hitStroke);
+        if (typedId) {
+          replaceTypedText(typedId, []);
+          return;
+        }
+        commitStrokeEdit('erase_stroke', (b, revision) => b.strokes.map((s) =>
+          s.id === hitStroke.id ? { ...s, deleted: true, revision } : s
+        ), 900);
       }
       return;
     }
@@ -2632,6 +2908,10 @@ export function WonderBoardScreen({
         t: Date.now(),
       },
     ];
+    const inputRect = canvasRef.current?.getBoundingClientRect();
+    strokeFrameRef.current = inputRect ? {
+      left: inputRect.left, top: inputRect.top, viewport: { ...latestBoardRef.current.viewport },
+    } : null;
     activeStrokeRef.current = {
       id: `st_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       boardId: latestBoardRef.current.id,
@@ -2651,6 +2931,12 @@ export function WonderBoardScreen({
 
   const handlePointerMove = (rawEvent: WebPointerEventLike) => {
     const ev = rawEvent.nativeEvent ?? rawEvent;
+    const pending = pendingNotePointer.current;
+    if (pending?.pointerId === ev.pointerId) {
+      if (Math.hypot(ev.clientX - pending.clientX, ev.clientY - pending.clientY) < 3) return;
+      pendingNotePointer.current = null;
+      handlePointerDown(pending);
+    }
     ev.preventDefault?.();
 
     if (ev.pointerType === 'touch' && activeTouchPointsRef.current.has(ev.pointerId)) {
@@ -2688,23 +2974,11 @@ export function WonderBoardScreen({
       return;
     }
 
-    if (dragMoveAnchorRef.current && selectedStrokeIds.length > 0) {
+    if (dragMoveAnchorRef.current) {
       const worldPt = screenToWorld(ev.clientX, ev.clientY);
-      const stepDx = worldPt.x - dragMoveAnchorRef.current.x;
-      const stepDy = worldPt.y - dragMoveAnchorRef.current.y;
-      dragMoveAnchorRef.current.x = worldPt.x;
-      dragMoveAnchorRef.current.y = worldPt.y;
-      const selSet = new Set(selectedStrokeIds);
-      updateActiveBoard((b) => {
-        const nextRev = b.revision + 1;
-        const moved = translateStrokes(b.strokes, selSet, stepDx, stepDy, nextRev);
-        return {
-          ...b,
-          revision: nextRev,
-          strokes: moved,
-          annotations: reconcileAnnotationsWithStrokes(b.annotations, moved),
-        };
-      });
+      dragMoveAnchorRef.current.dx = worldPt.x - dragMoveAnchorRef.current.x;
+      dragMoveAnchorRef.current.dy = worldPt.y - dragMoveAnchorRef.current.y;
+      scheduleRender();
       return;
     }
 
@@ -2724,7 +2998,11 @@ export function WonderBoardScreen({
     const samples = coalesced.length > 0 ? coalesced : [ev];
 
     for (const s of samples) {
-      const pt = screenToWorld(s.clientX, s.clientY);
+      const frame = strokeFrameRef.current;
+      const pt = frame ? {
+        x: (s.clientX - frame.left - frame.viewport.offsetX) / frame.viewport.scale,
+        y: (s.clientY - frame.top - frame.viewport.offsetY) / frame.viewport.scale,
+      } : screenToWorld(s.clientX, s.clientY);
       active.points.push({
         x: pt.x,
         y: pt.y,
@@ -2745,20 +3023,36 @@ export function WonderBoardScreen({
     scheduleRender();
   };
 
-  const handlePointerUp = (rawEvent: WebPointerEventLike) => {
+  const handlePointerUp = (rawEvent: WebPointerEventLike, cancelled = false) => {
     setActiveWritingBox(null);
     const ev = rawEvent.nativeEvent ?? rawEvent;
+    if (pendingNotePointer.current?.pointerId === ev.pointerId) {
+      pendingNotePointer.current = null;
+      return;
+    }
     activeTouchPointsRef.current.delete(ev.pointerId);
     if (activeTouchPointsRef.current.size < 2) {
       pinchStateRef.current = null;
     }
     panAnchorRef.current = null;
+    const finishedMove = dragMoveAnchorRef.current;
     dragMoveAnchorRef.current = null;
     canvasRef.current?.releasePointerCapture?.(ev.pointerId);
+    if (finishedMove) {
+      if (!cancelled && finishedMove.boardId === latestBoardRef.current.id && Math.hypot(finishedMove.dx, finishedMove.dy) >= 0.5) {
+        commitStrokeEdit('move', (b, revision) =>
+          translateStrokes(b.strokes, finishedMove.ids, finishedMove.dx, finishedMove.dy, revision));
+      }
+      scheduleRender();
+      return;
+    }
 
     if ((tool === 'lasso' || tool === 'ai_lasso') && lassoPoly.length >= 3) {
-      const hitIds = findStrokesInPolygon(latestBoardRef.current.strokes, lassoPoly);
-      setSelectedStrokeIds(hitIds);
+      const strokes = latestBoardRef.current.strokes;
+      const hitIds = new Set(findStrokesInPolygon(strokes, lassoPoly));
+      const objects = new Set(strokes.filter((stroke) => hitIds.has(stroke.id)).map(getWonderTextObjectId).filter(Boolean));
+      setSelectedStrokeIds(strokes.filter((stroke) => !stroke.deleted &&
+        (hitIds.has(stroke.id) || objects.has(getWonderTextObjectId(stroke)))).map((stroke) => stroke.id));
       setLassoPoly([]);
       return;
     } else if (lassoPoly.length > 0) {
@@ -2768,6 +3062,11 @@ export function WonderBoardScreen({
     const active = activeStrokeRef.current;
     if (!active) return;
     activeStrokeRef.current = null;
+    strokeFrameRef.current = null;
+    if (cancelled || active.boardId !== latestBoardRef.current.id) {
+      scheduleRender();
+      return;
+    }
 
     const nextRevision = latestBoardRef.current.revision + 1;
     const finalized: WonderStroke = {
@@ -2786,20 +3085,12 @@ export function WonderBoardScreen({
     );
     writingCadenceMsRef.current = adaptiveTiming.writingCadenceMs;
 
-    updateActiveBoard((b) => {
-      const nextStrokes = [...b.strokes, finalized];
-      return {
-        ...b,
-        revision: nextRevision,
-        strokes: nextStrokes,
-        redoStack: [],
-        annotations: reconcileAnnotationsWithStrokes(b.annotations, nextStrokes),
-      };
-    });
-    scheduleAmbientAi(nextRevision, adaptiveTiming.semanticDelayMs);
+    commitStrokeEdit(finalized.tool === 'eraser_pixel' ? 'erase_region' : 'draw',
+      (b) => [...b.strokes, finalized], adaptiveTiming.semanticDelayMs);
   };
 
   const handleWheelZoom = (ev: WebWheelEventLike) => {
+    if (activeStrokeRef.current || dragMoveAnchorRef.current) return;
     ev.preventDefault?.();
     const factor = ev.deltaY < 0 ? 1.09 : 0.92;
     updateActiveBoard((b) => ({
@@ -2811,39 +3102,105 @@ export function WonderBoardScreen({
     }));
   };
 
-  const handleUndo = () => {
+  const selectZoom = (pct: number) => {
     updateActiveBoard((b) => {
-      const visible = b.strokes.filter((s) => !s.deleted);
-      if (visible.length === 0) return b;
-      const last = visible[visible.length - 1];
-      const nextRev = b.revision + 1;
-      const nextStrokes = b.strokes.filter((s) => s.id !== last.id);
-      return {
-        ...b,
-        revision: nextRev,
-        strokes: nextStrokes,
-        redoStack: [...b.redoStack, last],
-        annotations: reconcileAnnotationsWithStrokes(b.annotations, nextStrokes),
-      };
+      const scale = pct / 100;
+      const factor = scale / b.viewport.scale;
+      const centerX = stageSize.width / 2;
+      const centerY = (dockTop ?? stageSize.height) / 2;
+      return { ...b, viewport: {
+        scale, offsetX: centerX - (centerX - b.viewport.offsetX) * factor,
+        offsetY: centerY - (centerY - b.viewport.offsetY) * factor,
+      } };
+    });
+    setShowZoomChoices(false);
+  };
+
+  const focusAnnotation = (annotation: WonderAnnotation) => {
+    updateActiveBoard((b) => {
+      const { scale } = b.viewport;
+      const target = annotation.target_geometry;
+      return { ...b, viewport: {
+        scale,
+        offsetX: stageSize.width * 0.46 - (target.minX + target.maxX) * 0.5 * scale,
+        offsetY: (dockTop ?? stageSize.height) * 0.35 - (target.minY + target.maxY) * 0.5 * scale,
+      } };
+    });
+    setSelectedNoteId(annotation.annotation_id);
+    setShowDeferredNotes(false);
+  };
+
+  const strokeEditResult = (
+    b: WonderBoardDocument, strokes: WonderStroke[], edit: WonderStrokeEdit
+  ): WonderBoardDocument => {
+    const contentChanged = edit.kind === 'edit_text' || edit.kind === 'delete' || edit.kind === 'erase_stroke';
+    const annotations = contentChanged ? b.annotations.map((annotation) =>
+      annotation.source_stroke_ids.some((id) => edit.affectedIds.has(id)) &&
+      annotation.status !== 'dismissed'
+        ? { ...annotation, status: 'stale' as const, lifecycle_state: 'stale' as const }
+        : annotation
+    ) : b.annotations;
+    return {
+      ...b, revision: b.revision + 1, strokes, redoStack: [],
+      annotations: reconcileAnnotationsWithStrokes(annotations, strokes),
+    };
+  };
+
+  const commitStrokeEdit = (
+    kind: WonderEditKind,
+    update: (b: WonderBoardDocument, revision: number) => WonderStroke[],
+    delay = 80
+  ) => {
+    const current = latestBoardRef.current;
+    const strokes = update(current, current.revision + 1);
+    const edit = describeWonderStrokeEdit(kind, current.strokes, strokes);
+    if (!edit) return;
+    const committed = updateActiveBoard((b) => strokeEditResult(b, strokes, edit));
+    if (!committed) return;
+    const history = editHistoryRef.current.get(current.id) ?? { undo: [], redo: [] };
+    history.undo.push(edit);
+    history.redo = [];
+    editHistoryRef.current.set(current.id, history);
+    analysisAbortRef.current?.abort();
+    scheduleAmbientAi(committed.revision, delay);
+  };
+
+  const replaceTypedText = (objectId: string, replacement: WonderStroke[], geometryOnly = false) => {
+    const exists = latestBoardRef.current.strokes.some((stroke) => getWonderTextObjectId(stroke) === objectId);
+    const kind = geometryOnly ? 'resize' : !exists ? 'create_text' : replacement.length ? 'edit_text' : 'delete';
+    commitStrokeEdit(kind, (b) => {
+      const start = b.strokes.findIndex((stroke) => getWonderTextObjectId(stroke) === objectId);
+      if (start < 0) return [...b.strokes, ...replacement];
+      const remaining = b.strokes.filter((stroke) => getWonderTextObjectId(stroke) !== objectId);
+      remaining.splice(start, 0, ...replacement);
+      return remaining;
     });
   };
 
-  const handleRedo = () => {
-    updateActiveBoard((b) => {
-      if (b.redoStack.length === 0) return b;
-      const restored = b.redoStack[b.redoStack.length - 1];
-      const nextRev = b.revision + 1;
-      const nextStrokes = [...b.strokes, { ...restored, deleted: false, revision: nextRev }];
-      return {
-        ...b,
-        revision: nextRev,
-        strokes: nextStrokes,
-        redoStack: b.redoStack.slice(0, -1),
-      };
-    });
+  const replayStrokeEdit = (undo: boolean) => {
+    const history = editHistoryRef.current.get(latestBoardRef.current.id);
+    if (!history) return;
+    const source = undo ? history.undo : history.redo;
+    const target = undo ? history.redo : history.undo;
+    const edit = source.at(-1);
+    if (!edit) return;
+    const committed = updateActiveBoard((b) => strokeEditResult(
+      b, replayWonderStrokeEdit(b.strokes, edit, undo, b.revision + 1), edit,
+    ));
+    if (!committed) return;
+    source.pop();
+    target.push(edit);
+    setSelectedStrokeIds([]);
+    analysisAbortRef.current?.abort();
+    scheduleAmbientAi(committed.revision);
   };
+
+  const handleUndo = () => replayStrokeEdit(true);
+  const handleRedo = () => replayStrokeEdit(false);
 
   const handleClearBoard = () => {
+    editHistoryRef.current.delete(latestBoardRef.current.id);
+    setEditingTextId(null);
     setConfirmClearOpen(false);
     setSelectedStrokeIds([]);
     setSelectedNoteId(null);
@@ -2890,6 +3247,9 @@ export function WonderBoardScreen({
             fillText(text: string, x: number, y: number): void;
             measureText(text: string): { width: number };
             stroke(path?: unknown): void;
+            beginPath(): void;
+            moveTo(x: number, y: number): void;
+            lineTo(x: number, y: number): void;
           } | null;
           toDataURL(t?: string): string;
         };
@@ -2922,20 +3282,15 @@ export function WonderBoardScreen({
     ctx.scale(curBoard.viewport.scale, curBoard.viewport.scale);
 
     // Layer 2 Original Ink
-    for (const st of curBoard.strokes) {
-      drawStrokeOnCtx(
-        ctx as unknown as WebCanvasContextLike,
-        st,
-        curBoard.chalkTextureEnabled,
-        curTheme.backgroundHex
-      );
-    }
+    drawBoardStrokes(ctx as unknown as WebCanvasContextLike, curBoard.strokes,
+      curBoard.chalkTextureEnabled, curTheme.backgroundHex);
 
     // Layer 4 Organic Clouds, Arrows & Mixed-Language Runs
     if (curBoard.showAnnotations) {
       const Path2DCtor = g.Path2D;
       const activeAnns = curBoard.annotations.filter((a) => a.status === 'active');
-      const layouts = buildResolvedAnnotationLayouts(curBoard, activeAnns, null);
+      const layouts = buildResolvedAnnotationLayouts(curBoard, activeAnns, null, winWidth, winHeight,
+        activeSidebarWidth, toolbarCollapsed, { ...stageSize, dockTop });
       const vScale = Math.max(0.35, curBoard.viewport.scale || 1);
       const zoomStrokeComp =
         vScale < 1
@@ -2970,6 +3325,16 @@ export function WonderBoardScreen({
         const cloudStrokeW = Number((3.4 * zoomStrokeComp * sizeStrokeComp).toFixed(2));
         const arrowStrokeW = Number((2.6 * zoomStrokeComp * sizeStrokeComp).toFixed(2));
 
+        if (l.marker) {
+          ctx.strokeStyle = accent;
+          ctx.lineWidth = 2.5;
+          ctx.lineCap = 'round';
+          const y = (l.marker.minY + l.marker.maxY) / 2;
+          ctx.beginPath();
+          ctx.moveTo(l.marker.minX, y);
+          ctx.lineTo(l.marker.maxX, y);
+          ctx.stroke();
+        }
         if (Path2DCtor) {
           ctx.lineCap = 'round';
           ctx.lineJoin = 'round';
@@ -3051,12 +3416,14 @@ export function WonderBoardScreen({
       (r) => r.recognizedText.trim().length > 0 && r.strokeIds.some((id) => selSet.has(id))
     );
     const selStrokes = snapBoard.strokes.filter((s) => !s.deleted && selSet.has(s.id));
-    const fallbackRegs =
+    const fallbackRegs = (
       matchedRegions.length > 0 || selStrokes.length === 0
         ? matchedRegions
         : recognizeHandwritingRegions(selStrokes, snapBoard.id, snapBoard.revision).filter(
             (r) => r.recognizedText.trim().length > 0
-          );
+          )).filter((region) => region.recognitionStatus === 'RECOGNIZED' &&
+            isWonderRegionInRecognitionScope(region, snapBoard.recognitionLanguageMode ?? 'auto'));
+    if (matchedRegions.length && !fallbackRegs.length) return;
 
     const canCallServerTutor =
       isCloudAllowed() && (Boolean(serverHealthRef.current?.tutorReady) || Boolean(privacyRef.current.gatewayUrl.trim()));
@@ -3092,7 +3459,8 @@ export function WonderBoardScreen({
       if (ac.signal.aborted || !isCloudAllowed() || latestBoardRef.current.id !== snapBoard.id ||
         latestBoardRef.current.revision !== snapBoard.revision) return;
       const resolved = serverTutor.actions.flatMap((action) => {
-        if (action.type === 'WAIT' || action.type === 'RETRACT_ANNOTATION' || !action.explanation?.trim()) return [];
+        if (action.type === 'WAIT' || action.type === 'RETRACT_ANNOTATION' || action.type === 'PRAISE' ||
+            action.type === 'DRAW_CHECKMARK' || !action.explanation?.trim()) return [];
         const target = resolveWonderAnnotationTarget(fallbackRegs, action, snapBoard.revision);
         return target && target.strokeIds.every((id) => selSet.has(id)) ? [{ action, target }] : [];
       })[0];
@@ -3116,6 +3484,7 @@ export function WonderBoardScreen({
           theme,
           idPrefix: `srv_gest_${intent}`,
           seedIndex: Math.floor(Date.now() % 100),
+          unverifiedSuggestion: true,
         });
         updateActiveBoard((b) => {
           const baseAnns = b.annotations.filter(
@@ -3217,6 +3586,83 @@ export function WonderBoardScreen({
     }
   };
 
+  const activeTypedSelection = () => {
+    const strokes = latestBoardRef.current.strokes.filter((stroke) => !stroke.deleted);
+    const selected = new Set(selectedStrokeIds);
+    const groups = new Set(strokes.filter((stroke) => selected.has(stroke.id)).map(getWonderTextObjectId));
+    const id = groups.size === 1 ? groups.values().next().value : undefined;
+    return id ? { id, strokes: strokes.filter((stroke) => getWonderTextObjectId(stroke) === id) } : undefined;
+  };
+
+  const editTypedText = () => {
+    const selection = activeTypedSelection();
+    if (!selection) return;
+    const lines = selection.strokes.flatMap((stroke) => stroke.textLine ? [stroke.textLine] : []).sort((a, b) => a.offset - b.offset);
+    const original = selection.strokes.find((stroke) => stroke.textObjectSource !== undefined)?.textObjectSource;
+    const text = original ?? (lines.reduce((value, line) => value + '\n'.repeat(Math.max(0, line.offset - value.length)) + line.text, '') ||
+      selection.strokes.find((stroke) => stroke.fixtureHintText)?.fixtureHintText);
+    if (!text) return;
+    setEditingTextId(selection.id);
+    setBoardDraftText(text);
+    setShowTypedComposer(true);
+  };
+
+  const resizeTypedText = (factor: number) => {
+    const selection = activeTypedSelection();
+    if (!selection) return;
+    const anchor = mergeBoundingBoxes(selection.strokes.map((stroke) => stroke.bbox));
+    if (anchor.height * factor < 17 || anchor.height * factor > 640) return;
+    const revision = latestBoardRef.current.revision + 1;
+    replaceTypedText(selection.id, selection.strokes.map((stroke) => {
+      const points = stroke.points.map((point) => ({ ...point,
+        x: anchor.minX + (point.x + stroke.transform.dx - anchor.minX) * factor,
+        y: anchor.minY + (point.y + stroke.transform.dy - anchor.minY) * factor,
+      }));
+      const transform = { dx: 0, dy: 0 };
+      const bbox = stroke.textGlyph ? {
+        minX: anchor.minX + (stroke.bbox.minX - anchor.minX) * factor,
+        maxX: anchor.minX + (stroke.bbox.maxX - anchor.minX) * factor,
+        minY: anchor.minY + (stroke.bbox.minY - anchor.minY) * factor,
+        maxY: anchor.minY + (stroke.bbox.maxY - anchor.minY) * factor,
+        width: stroke.bbox.width * factor, height: stroke.bbox.height * factor,
+      } : computeStrokeBoundingBox(points, 0, 0, stroke.width, stroke.tool);
+      const textGlyph = stroke.textGlyph && { ...stroke.textGlyph, fontSize: stroke.textGlyph.fontSize * factor };
+      return { ...stroke, points, transform, revision, bbox, textGlyph };
+    }), true);
+  };
+
+  const commitTypedText = () => {
+    if (!boardDraftText.trim()) return;
+    const current = latestBoardRef.current;
+    const live = current.strokes.filter((stroke) => !stroke.deleted);
+    const previous = editingTextId ? live.filter((stroke) => getWonderTextObjectId(stroke) === editingTextId) : undefined;
+    if (editingTextId && (!previous || previous.length === 0)) return;
+    const anchor = previous && mergeBoundingBoxes(previous.map((stroke) => stroke.bbox));
+    const firstGlyph = previous?.find((stroke) => stroke.textGlyph);
+    const startX = firstGlyph ? firstGlyph.points[0].x + firstGlyph.transform.dx : anchor ? anchor.minX + 2 : 70;
+    const startY = firstGlyph?.textGlyph ? firstGlyph.points[0].y + firstGlyph.transform.dy - firstGlyph.textGlyph.fontSize :
+      anchor ? anchor.minY + 2 : live.length ? Math.max(...live.map((stroke) => stroke.bbox.maxY)) + 105 : 85;
+    const objectId = editingTextId ?? newWonderBoardId('text');
+    const ctx = canvasRef.current?.getContext('2d');
+    const generated = createWonderTypedStrokes({
+      boardId: current.id, objectId, text: boardDraftText.replace(/\r\n?/g, '\n'),
+      startX, startY, revision: current.revision + 1, color: firstGlyph?.color ?? theme.primaryInkHex,
+      scale: firstGlyph?.textGlyph ? firstGlyph.textGlyph.fontSize / 32 : 1,
+      measureGlyph: ctx ? (text, size) => {
+        ctx.save();
+        ctx.font = wonderGlyphFont(text, size);
+        const metrics = ctx.measureText(text);
+        ctx.restore();
+        return { advance: metrics.width, ascent: metrics.actualBoundingBoxAscent, descent: metrics.actualBoundingBoxDescent,
+          left: metrics.actualBoundingBoxLeft, right: metrics.actualBoundingBoxRight };
+      } : undefined,
+    });
+    replaceTypedText(objectId, generated);
+    setBoardDraftText('');
+    setEditingTextId(null);
+    setSelectedStrokeIds([]);
+  };
+
   const handleAnnotationPhaseCompleted = (rawId: string) => {
     if (rawId.startsWith('__dismiss__')) {
       const targetId = rawId.replace('__dismiss__', '');
@@ -3254,37 +3700,57 @@ export function WonderBoardScreen({
   const handleCreateBoard = () => {
     const title = newBoardName.trim() || `Bảng học #${boards.length + 1}`;
     const created = createEmptyWonderBoard(
-      `board_${Date.now()}`,
+      newWonderBoardId(),
       title,
       board.themeId
     );
-    const nextList = [...boards, created];
-    setBoards(nextList);
-    saveWonderBoards(nextList);
-    setActiveBoardId(created.id);
-    saveActiveBoardId(created.id);
+    if (!boardSession.createBoard(created)) return;
+    analysisAbortRef.current?.abort();
+    latestBoardRef.current = created;
+    setEditingTextId(null);
+    setBoardDraftText('');
+    setSelectedStrokeIds([]);
+    setSelectedNoteId(null);
     setNewBoardName('');
     setShowBoardList(false);
   };
 
   const handleSwitchBoard = (id: string) => {
-    setActiveBoardId(id);
-    saveActiveBoardId(id);
+    const selected = boardSession.getSnapshot().boards.find((item) => item.id === id);
+    if (!selected || !boardSession.switchBoard(id)) return;
+    analysisAbortRef.current?.abort();
+    latestBoardRef.current = selected;
+    setEditingTextId(null);
+    setBoardDraftText('');
     setSelectedStrokeIds([]);
     setSelectedNoteId(null);
     setShowBoardList(false);
   };
 
   const handleWipeBoardData = () => {
-    const fresh = deleteAllWonderBoardData();
-    setBoards(fresh);
-    setActiveBoardId(fresh[0].id);
+    const fresh = createEmptyWonderBoard(newWonderBoardId());
+    if (!boardSession.replaceBoards([fresh])) return;
+    boardSession.switchBoard(fresh.id);
+    analysisAbortRef.current?.abort();
+    latestBoardRef.current = fresh;
     setShowSettingsDrawer(false);
+  };
+
+  const exportBoardRecoveryCopy = () => {
+    if (Platform.OS !== 'web') return;
+    const payload = JSON.stringify({ version: 1, boards: boardSession.getSnapshot().boards }, null, 2);
+    const url = URL.createObjectURL(new Blob([payload], { type: 'application/json' }));
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = 'seed-wonder-board-recovery.json';
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
   // Expose deterministic inspection & animation scrubbing API for Playwright/CDP browser validation
   useEffect(() => {
-    if (Platform.OS !== 'web') return;
+    if (Platform.OS !== 'web' || saveState === 'OPENING' ||
+        !['127.0.0.1', 'localhost', '[::1]'].includes(window.location.hostname)) return;
     const g = globalThis as unknown as {
       __WONDER_BOARD_TEST__?: unknown;
     };
@@ -3295,6 +3761,17 @@ export function WonderBoardScreen({
         viewport: latestBoardRef.current.viewport,
         diagnostics: recognitionDiagnosticsRef.current,
       }),
+      getRuntimeTrace: () => regionTraceRef.current.map((entry) => ({
+        ...entry,
+        placement: board.annotations.filter((ann) => ann.status === 'active' && board.regions.some((r) =>
+          r.regionId === entry.regionId && ann.source_stroke_ids.some((id) => r.strokeIds.includes(id)))).map((ann) => {
+          const layout = resolvedLayoutByAnnId[ann.annotation_id];
+          return { cloud: Boolean(layout?.cloudVisible), marker: Boolean(layout?.marker), note: Boolean(layout?.noteVisible),
+            connector: Boolean(layout && sliceArrowPathAtProgress(layout.arrow, 1).shaftPath), reason: layout?.placementReason,
+            animationCompleted: Boolean(ann.animation_progress?.completed) };
+        }),
+      })),
+      setRecognitionLanguage,
       getDiagnostics: () => recognitionDiagnosticsRef.current,
       setZoomScale: (scale: number) => {
         updateActiveBoard((b) => ({
@@ -3399,7 +3876,7 @@ export function WonderBoardScreen({
       getAnimationTimings: () => overlayHelpersRef.current?.getAnimationTimings() ?? {},
       skipAnnotationAnim: (annId: string) => overlayHelpersRef.current?.skipAnnotationAnim(annId),
       getMeasuredLayouts: () => {
-        const res: Record<string, { noteBox: WonderBBox; arrow: WonderAnnotation['arrow_path']; headerFontSize: number; explFontSize: number; lines: string[]; cloudBounds: WonderBBox; noteVisible: boolean; cloudVisible: boolean }> = {};
+        const res: Record<string, { noteBox: WonderBBox; arrow: WonderAnnotation['arrow_path']; headerFontSize: number; explFontSize: number; lines: string[]; cloudBounds: WonderBBox; noteVisible: boolean; cloudVisible: boolean; placementReason?: string; marker?: WonderBBox }> = {};
         for (const [id, l] of Object.entries(resolvedLayoutByAnnId)) {
           res[id] = {
             noteBox: l.noteBox,
@@ -3413,6 +3890,8 @@ export function WonderBoardScreen({
             cloudBounds: l.cloud.outerBounds,
             noteVisible: l.noteVisible,
             cloudVisible: l.cloudVisible,
+            placementReason: l.placementReason,
+            marker: l.marker,
           };
         }
         return res;
@@ -3455,7 +3934,7 @@ export function WonderBoardScreen({
             transform: { dx: 0, dy: 0 },
             revision: rev,
             createdAt: Date.now() + idx,
-            provenance: 'freehand_ink',
+            provenance: 'rendering_fixture',
           });
           const accent =
             c.severity === 'error'
@@ -3547,7 +4026,7 @@ export function WonderBoardScreen({
       getSemanticTree: () => latestBoardRef.current.semanticTree,
       renderCropPreview: () => {
         const active = latestBoardRef.current.strokes.filter(
-          (s) => !s.deleted && s.provenance !== 'ai_teaching' && s.tool !== 'eraser_pixel'
+          (s) => !s.deleted && s.provenance !== 'ai_teaching' && s.provenance !== 'rendering_fixture' && s.tool !== 'eraser_pixel'
         );
         if (active.length === 0) return null;
         const box = mergeBoundingBoxes(active.map((s) => s.bbox));
@@ -3559,6 +4038,21 @@ export function WonderBoardScreen({
   const isPhone = winWidth < 680;
   const compactHeader = winWidth < 860;
   const activeCount = board.annotations.filter((a) => a.status === 'active').length;
+  const visibleTrace = regionTrace.filter((entry) => entry.boardRevision === board.revision);
+  const issueCount = visibleTrace.filter((entry) => entry.reason === 'OUTSIDE_RECOGNITION_SCOPE').length;
+  const waitingInk = visibleTrace.some((entry) => entry.reason === 'CONTINUE_WRITING' || entry.reason === 'UNVERIFIED_RECOGNITION');
+  const needsLocalTutor = visibleTrace.some((entry) => entry.reason === 'LOCAL_TUTOR_LIMIT');
+  const tutorUnavailable = visibleTrace.some((entry) => entry.reason === 'TUTOR_UNAVAILABLE');
+  const moreRegions = visibleTrace.some((entry) => entry.reason === 'TUTOR_BUDGET' || entry.reason === 'GUIDANCE_BUDGET');
+  const recognitionMode = board.recognitionLanguageMode ?? 'auto';
+  const boardStatus = issueCount > 0 ? `${issueCount} vùng ngoài phạm vi · Nhận dạng ${RECOGNITION_LANGUAGES[recognitionMode].toLowerCase()}`
+    : tutorUnavailable ? 'Gia sư mạng chưa phản hồi'
+    : needsLocalTutor ? 'Yêu cầu này cần gia sư mạng'
+    : visibleTrace.some((entry) => entry.state === 'ANALYZING') ? 'Đang hỏi gia sư cho vùng đã chọn'
+    : moreRegions ? 'Còn vùng để xem · dùng Chấm ngay'
+    : waitingInk && board.teacherState !== 'RECOGNIZING' && board.teacherState !== 'ANALYZING' ? 'Còn nét chưa nhận dạng chắc chắn'
+    : visibleTrace.some((entry) => entry.state === 'ANNOTATED') ? 'Đã cập nhật ghi chú'
+    : getTeacherStateLabel(board.teacherState);
   const deferredNotes = board.showAnnotations
     ? activeAnnotationsForLayout.filter((a) => !resolvedLayoutByAnnId[a.annotation_id]?.noteVisible)
     : [];
@@ -3572,8 +4066,42 @@ export function WonderBoardScreen({
     </Pressable>
   );
 
+  if (saveState === 'OPENING') {
+    return <View style={styles.root}><Text accessibilityLiveRegion="polite">Đang mở Wonder Board…</Text></View>;
+  }
+  const saveLabels = {
+    DIRTY: 'Có thay đổi chưa lưu',
+    SAVING: 'Đang lưu bảng…',
+    SAVED: 'Đã lưu bảng',
+    SAVE_FAILED: boardSession.conflict
+      ? 'Bảng có thay đổi ở tab khác. Bản chỉnh sửa trong tab này chưa được lưu.'
+      : 'Chưa lưu được bảng. Thay đổi vẫn còn trong phiên này.',
+    RECOVERY_REQUIRED: 'Cần phục hồi dữ liệu bảng. Chế độ chỉ đọc.',
+  };
+
   return (
     <View style={[styles.root, { backgroundColor: theme.backgroundHex }]}>
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 12, minHeight: 24 }}>
+        <Text testID="wonder-save-state" accessibilityLiveRegion="polite" style={styles.popoverNote}>
+          {saveLabels[saveState]}
+        </Text>
+        {saveState === 'SAVE_FAILED' && !boardSession.conflict && (
+          <Pressable accessibilityRole="button" onPress={boardSession.retry}><Text>Thử lưu lại</Text></Pressable>
+        )}
+        {Platform.OS === 'web' && (saveState === 'SAVE_FAILED' || saveState === 'RECOVERY_REQUIRED') && (
+          <Pressable accessibilityRole="button" onPress={exportBoardRecoveryCopy}><Text>Lưu bản sao JSON</Text></Pressable>
+        )}
+      </View>
+      {compactHeader && !isPhone && (issueCount > 0 || needsLocalTutor || tutorUnavailable) &&
+        <Text accessibilityLiveRegion="polite" numberOfLines={1} style={[styles.popoverNote, { paddingHorizontal: 12 }]}>{boardStatus}</Text>}
+      {curriculumCue && <View style={{ paddingHorizontal: 12, paddingVertical: 6 }}>
+        <Text style={{ color: theme.uiTextHex }}>{curriculumCue.objectiveVi}</Text>
+        <Text style={{ color: theme.uiTextHex }}>{curriculumCue.missionVi}</Text>
+        {curriculumCue.introducedWords.length > 0 && <Text style={{ color: theme.uiTextHex }}>{curriculumCue.introducedWords.join(' · ')}</Text>}
+        <Pressable accessibilityRole="button" onPress={onDismissCurriculumCue}>
+          <Text style={{ color: theme.uiTextHex }}>Kết thúc bài luyện cục bộ</Text>
+        </Pressable>
+      </View>}
       {/* Minimal Low-Distraction Top Chrome */}
       {isPhone ? (
         <View style={[styles.topBarPhone, { borderBottomColor: theme.noteBorderHex }]}>
@@ -3639,14 +4167,15 @@ export function WonderBoardScreen({
                 ]}
               />
               <Text style={[styles.pillBtnText, styles.pillBtnTextPhone, { color: theme.primaryInkHex }]}>
-                {aiBackendLabel || 'AI'}
-                {activeCount > 0 ? ` (${activeCount})` : ''}
+                {boardStatus}
+                {activeCount > 0 ? ` · ${activeCount} ghi chú` : ''}
               </Text>
             </View>
 
             {deferredNotesButton}
             <Pressable
               testID="wonder-lang-toggle"
+              accessibilityHint="Đổi mục tiêu học. Phạm vi nhận dạng nằm trong Cài đặt."
               style={[styles.pillBtn, styles.pillBtnPhone, { backgroundColor: theme.uiSurfaceHex }]}
               onPress={() =>
                 updateActiveBoard((b) => ({
@@ -3743,17 +4272,15 @@ export function WonderBoardScreen({
                     { backgroundColor: board.aiEnabled ? theme.aiPositiveHex : '#9CA3AF' },
                   ]}
                 />
-                <Text style={[styles.statusText, { color: theme.primaryInkHex }]}>
-                  Giáo viên AI{aiBackendLabel ? ` (${aiBackendLabel})` : ''}:{' '}
-                  {getTeacherStateLabel(board.teacherState)}
-                  {activeCount > 0 ? ` (${activeCount})` : ''}
+                <Text numberOfLines={1} style={[styles.statusText, { color: theme.primaryInkHex, maxWidth: 400 }]}>
+                  Giáo viên AI · {boardStatus}
+                  {activeCount > 0 ? ` · ${activeCount} ghi chú` : ''}
                 </Text>
               </View>
             )}
           </View>
 
           <View style={styles.topRight}>
-            {deferredNotesButton}
             <Pressable
               style={[styles.pillBtn, { backgroundColor: theme.uiSurfaceHex }]}
               onPress={() => runAmbientAnalysis(latestBoardRef.current.revision, true)}
@@ -3763,6 +4290,7 @@ export function WonderBoardScreen({
 
             <Pressable
               testID="wonder-lang-toggle"
+              accessibilityHint="Đổi mục tiêu học. Phạm vi nhận dạng nằm trong Cài đặt."
               style={[styles.pillBtn, { backgroundColor: theme.uiSurfaceHex }]}
               onPress={() =>
                 updateActiveBoard((b) => ({
@@ -3834,10 +4362,27 @@ export function WonderBoardScreen({
       )}
 
       {/* Main Freeform Canvas Stage */}
-      <View style={styles.canvasStage}>
+      <View style={styles.canvasStage} onLayout={({ nativeEvent: { layout } }) => {
+        setStageSize((size) => size.width === layout.width && size.height === layout.height
+          ? size : { width: layout.width, height: layout.height });
+      }}>
         {Platform.OS === 'web' ? (
-          <>
-            {React.createElement('canvas', {
+          React.createElement('div', {
+            style: { position: 'absolute', inset: 0, touchAction: 'none', userSelect: 'none', WebkitUserSelect: 'none' },
+            onPointerDown: (event: WebPointerEventLike) => {
+              const ev = event.nativeEvent ?? event;
+              pendingNotePointer.current = null;
+              // An annotation can be clicked. A drag that starts on it still belongs to the board.
+              if (ev.target instanceof SVGElement && ev.target.closest('[data-testid^="ann-"]')) {
+                pendingNotePointer.current = ev;
+              } else handlePointerDown(event);
+            },
+            onPointerMove: handlePointerMove,
+            onPointerUp: handlePointerUp,
+            onPointerCancel: (event: WebPointerEventLike) => handlePointerUp(event, true),
+            onWheel: handleWheelZoom,
+          },
+            React.createElement('canvas', {
               ref: canvasRef,
               'data-testid': 'wonder-canvas',
               style: {
@@ -3849,12 +4394,7 @@ export function WonderBoardScreen({
                 cursor: tool === 'pan' ? 'grab' : 'crosshair',
                 display: 'block',
               },
-              onPointerDown: handlePointerDown,
-              onPointerMove: handlePointerMove,
-              onPointerUp: handlePointerUp,
-              onPointerCancel: handlePointerUp,
-              onWheel: handleWheelZoom,
-            })}
+            }),
 
             <WonderAiChalkOverlay
               board={board}
@@ -3889,7 +4429,7 @@ export function WonderBoardScreen({
                 overlayHelpersRef.current = helpers;
               }}
             />
-          </>
+          )
         ) : (
           <View style={styles.nativeFallback}>
             <Text style={[styles.nativeFallbackText, { color: theme.primaryInkHex }]}>
@@ -3966,6 +4506,26 @@ export function WonderBoardScreen({
               >
                 <Text style={[styles.gestureMenuText, { color: '#9CA3AF' }]}>{'\u00D7'}</Text>
               </Pressable>
+              {activeTypedSelection() && (
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 4 }}>
+                  <Pressable style={styles.gestureMenuBtn} onPress={editTypedText}>
+                    <Text style={styles.gestureMenuText}>Sửa chữ</Text>
+                  </Pressable>
+                  <Pressable style={styles.gestureMenuBtn} onPress={() => resizeTypedText(1.2)}>
+                    <Text style={styles.gestureMenuText}>Phóng chữ</Text>
+                  </Pressable>
+                  <Pressable style={styles.gestureMenuBtn} onPress={() => resizeTypedText(1 / 1.2)}>
+                    <Text style={styles.gestureMenuText}>Thu chữ</Text>
+                  </Pressable>
+                  <Pressable style={styles.gestureMenuBtn} onPress={() => {
+                    const selection = activeTypedSelection();
+                    if (selection) replaceTypedText(selection.id, []);
+                    setSelectedStrokeIds([]);
+                  }}>
+                    <Text style={styles.gestureMenuText}>Xóa chữ</Text>
+                  </Pressable>
+                </View>
+              )}
               {showConfirmInput && (
                 <View style={{ flexDirection: 'row', gap: 6, width: '100%', marginTop: 4 }}>
                   <TextInput
@@ -4167,6 +4727,9 @@ export function WonderBoardScreen({
                   <Text style={{ color: theme.uiTextHex }}>{ann.target_text} → {ann.suggested_correction}</Text>
                 )}
                 <Text style={{ color: theme.uiTextHex }}>{ann.explanation || ann.hint || ann.suggested_correction}</Text>
+                <Pressable accessibilityRole="button" onPress={() => focusAnnotation(ann)}>
+                  <Text style={styles.gestureMenuText}>Đến vùng chữ</Text>
+                </Pressable>
               </View>
             ))}
           </ScrollView>
@@ -4193,6 +4756,11 @@ export function WonderBoardScreen({
               </Pressable>
             </View>
 
+            {Platform.OS === 'web' && (enableSampleExport || selectedStrokeIds.length > 0) && !privacy.allowCloudAi && <HandwritingSampleExport
+              key={board.id}
+              regions={board.regions}
+              strokes={board.strokes.filter((stroke) =>
+                !stroke.deleted && stroke.points.length > 0 && stroke.provenance === 'freehand_ink' && selectedStrokeIds.includes(stroke.id))} />}
             <Text style={styles.sectionLbl}>Theme bảng</Text>
             <View style={styles.wrapRow}>
               {(Object.keys(WONDER_BOARD_THEMES) as WonderBoardThemeId[]).map((tid) => {
@@ -4254,6 +4822,20 @@ export function WonderBoardScreen({
                 </Pressable>
               ))}
             </View>
+
+            <Text style={styles.sectionLbl}>Phạm vi nhận dạng</Text>
+              <Text style={styles.popoverNote}>Chế độ “Chỉ” áp dụng khi nhận dạng và chấm tiếp. Nội dung và ghi chú đã có vẫn hiện trên bảng.</Text>
+            <View style={styles.wrapRow}>
+              {(Object.keys(RECOGNITION_LANGUAGES) as WonderRecognitionLanguageMode[]).map((option) => (
+                <Pressable key={option} testID={`wonder-recognition-${option}`} accessibilityRole="button"
+                  accessibilityState={{ selected: recognitionMode === option }}
+                  style={[styles.modeChip, recognitionMode === option && styles.modeChipActive]}
+                  onPress={() => setRecognitionLanguage(option)}>
+                  <Text style={styles.modeChipText}>{RECOGNITION_LANGUAGES[option]}</Text>
+                </Pressable>
+              ))}
+            </View>
+            <Text style={styles.popoverNote}>Giải thích bằng tiếng Việt.</Text>
 
             <Text style={styles.sectionLbl}>Mức độ hướng dẫn (Guidance Level)</Text>
             <View style={styles.wrapRow}>
@@ -4343,34 +4925,39 @@ export function WonderBoardScreen({
               {board.telemetry.lastTextRevealDurationMs ?? 0}ms
             </Text>
 
-            <Text style={styles.sectionLbl}>Chẩn đoán Nhận dạng (Developer Diagnostics)</Text>
+            <Text style={styles.sectionLbl}>Chẩn đoán theo vùng</Text>
             <Text style={styles.popoverNote}>
-              Vision Cloud:{' '}
+              Vision Cloud ·{' '}
               {serverHealth?.visionReady
-                ? `Sẵn sàng (${
-                    [
-                      serverHealth.providers?.deepseek ? 'DeepSeek deepseek-flash' : '',
-                      serverHealth.providers?.gemini ? 'Gemini' : '',
-                      serverHealth.providers?.openai ? 'OpenAI' : '',
-                    ]
-                      .filter(Boolean)
-                      .join(' / ') || 'Gateway'
-                  })`
+                ? Object.values(serverHealth.visionModels ?? {}).filter(Boolean).join(' / ') || 'Gateway sẵn sàng'
                 : privacy.gatewayUrl.trim()
-                  ? `Gateway: ${privacy.gatewayUrl.trim()}`
-                  : 'Chưa cấu hình khóa server (.env.local)'}
+                  ? 'Gateway đã cấu hình'
+                  : 'Chưa có cấu hình Vision'}
+              {'\n'}
+              Gia sư · {privacy.allowCloudAi ? aiBackendLabel || 'Gateway tùy cấu hình' : 'Cục bộ'}
+              {'\n'}
+              {visibleTrace.map((entry) =>
+                `[${entry.regionId}] r${entry.contentRevision} · ${entry.inputModality} · ${entry.strokeCount} nét/${entry.pointCount} điểm/${entry.characterGroups} nhóm · ${entry.script} · ${entry.language}/${entry.mode} · ${entry.role} · ${entry.state} · ${entry.reason} · ${entry.verdict ?? 'UNVERIFIED'} · ${entry.recognitionMethod}/${entry.recognitionReason} · Vision ${entry.visionAttempted ? 'đã yêu cầu' : entry.visionEligible ? 'khả dụng' : 'chưa dùng'} · ${entry.sinceLastStrokeMs ?? '-'}ms từ nét cuối` +
+                (entry.requestId ? ` · ${entry.requestId} · ${entry.modelConfigured ?? 'model chưa xác nhận'} · ${entry.providerResponse ?? 'đang chờ'}` : ''),
+              ).join('\n')}
               {'\n'}
               {recognitionDiagnostics.length === 0
                 ? 'Chưa có vùng chữ nào được phân tích.'
                 : recognitionDiagnostics
                     .map(
                       (d) =>
-                        `[${d.regionId}] ${d.providerId} (${d.recognitionStatus}) | ${d.providerLatencyMs}ms | hash=${d.inputImageHash ?? '-'} | strokes=${d.sourceStrokeIds?.join(',') || '-'} | raw="${d.rawTranscription ?? ''}" | text="${d.recognizedText}" | candidates=${d.candidateAlternatives.join(',') || '-'} | confidence=${d.confidence.toFixed(2)} | structure=${d.structuralVerification?.verdict ?? '-'}:${d.structuralVerification?.side ?? '-'} | intent=${d.learningIntent ?? '-'} | concept=${d.conceptIds?.join(',') || '-'} | action=${d.annotationDecision ?? '-'} | notes=${d.annotationIds?.join(',') || '-'} | ${d.providerFailureReason ?? d.fallbackReason}`
+                        `[${d.regionId}] ${d.providerId} (${d.recognitionStatus}) · ${d.providerLatencyMs}ms · ${d.learningIntent ?? '-'} · ${d.annotationIds?.length ?? 0} ghi chú · ${d.providerFailureReason ?? d.fallbackReason}`
                     )
                     .join('\n')}
             </Text>
+            <Pressable accessibilityRole="button" style={[styles.modeChip, { alignSelf: 'flex-start' }]}
+              onPress={() => setShowRecognitionText((value) => !value)}>
+              <Text style={styles.modeChipText}>{showRecognitionText ? 'Ẩn bản đọc nhận dạng' : 'Xem bản đọc nhận dạng trên máy'}</Text>
+            </Pressable>
+            {showRecognitionText && <Text style={styles.popoverNote}>{recognitionDiagnostics.map((entry) =>
+              `[${entry.regionId}] ${entry.recognizedText || '—'} · ${entry.candidateAlternatives.join(' / ') || '—'}`).join('\n')}</Text>}
             {Platform.OS === 'web' &&
-              recognitionDiagnostics.some((d) => Boolean(d.cropDataUrl)) && (
+              recognitionDiagnostics.length > 0 && (
                 <View style={{ marginBottom: 8 }}>
                   <Pressable
                     style={[styles.modeChip, { alignSelf: 'flex-start', marginBottom: 6 }]}
@@ -4462,13 +5049,31 @@ export function WonderBoardScreen({
         )}
 
         {/* Bottom Floating Collapsible Toolbar */}
-        <View style={[styles.bottomDock, isPhone && styles.bottomDockPhone]}>
+        <View style={[styles.bottomDock, isPhone && styles.bottomDockPhone]}
+          onLayout={({ nativeEvent: { layout } }) => setDockTop(layout.y)}>
+          {showZoomChoices && !toolbarCollapsed && (
+            <View style={[styles.zoomChoices, { backgroundColor: theme.uiSurfaceHex }]} accessibilityLabel="Mức thu phóng">
+              {[45, 75, 92, 100, 150, 200].map((level) => (
+                <Pressable key={level} accessibilityRole="button" accessibilityLabel={`Thu phóng ${level}%`}
+                  style={styles.toolBtn} onPress={() => selectZoom(level)}>
+                  <Text style={styles.toolBtnText}>{level}%</Text>
+                </Pressable>
+              ))}
+              <Pressable accessibilityRole="button" style={styles.toolBtn} onPress={() => {
+                updateActiveBoard((b) => ({ ...b, viewport: { offsetX: 0, offsetY: 0, scale: 1 } }));
+                setShowZoomChoices(false);
+              }}><Text style={styles.toolBtnText}>Về gốc</Text></Pressable>
+            </View>
+          )}
           {showTypedComposer && !toolbarCollapsed && (
             <View style={[styles.quickWriteBar, { backgroundColor: theme.uiSurfaceHex }]}>
               <TextInput
                 style={styles.quickWriteInput}
                 value={boardDraftText}
                 onChangeText={setBoardDraftText}
+                multiline
+                maxLength={1600}
+                accessibilityLabel="Văn bản trên bảng"
                 placeholder="Gõ chữ Hàn / Anh / Việt đưa lên bảng..."
                 placeholderTextColor="#8C7A6B"
               />
@@ -4478,15 +5083,14 @@ export function WonderBoardScreen({
                   boardDraftText.trim().length === 0 && { opacity: 0.45 },
                 ]}
                 disabled={boardDraftText.trim().length === 0}
-                onPress={() => {
-                  const txt = boardDraftText.trim();
-                  if (!txt) return;
-                  handleInsertSampleFixture(txt, undefined, 70, undefined, 'typed_vector');
-                  setBoardDraftText('');
-                }}
+                onPress={commitTypedText}
               >
-                <Text style={styles.quickWriteBtnText}>Đưa lên bảng</Text>
+                <Text style={styles.quickWriteBtnText}>{editingTextId ? 'Lưu chữ' : 'Đưa lên bảng'}</Text>
               </Pressable>
+              {editingTextId && <Pressable accessibilityRole="button" onPress={() => {
+                setEditingTextId(null);
+                setBoardDraftText('');
+              }}><Text>Hủy sửa</Text></Pressable>}
             </View>
           )}
 
@@ -4494,7 +5098,7 @@ export function WonderBoardScreen({
             <View style={[styles.toolbarCard, { backgroundColor: theme.uiSurfaceHex }]}>
               <ScrollView
                 horizontal
-                showsHorizontalScrollIndicator={false}
+                showsHorizontalScrollIndicator
                 contentContainerStyle={styles.toolbarRow}
               >
                 {TOOL_ITEMS.map((t) => {
@@ -4502,6 +5106,8 @@ export function WonderBoardScreen({
                   return (
                     <Pressable
                       key={t.key}
+                      accessibilityRole="button"
+                      accessibilityState={{ selected }}
                       style={[styles.toolBtn, selected && styles.toolBtnActive]}
                       onPress={() => setTool(t.key)}
                     >
@@ -4524,6 +5130,9 @@ export function WonderBoardScreen({
                   return (
                     <Pressable
                       key={c}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Màu ${theme.palette.indexOf(c) + 1}`}
+                      accessibilityState={{ selected: active }}
                       style={[
                         styles.colorDot,
                         { backgroundColor: c },
@@ -4555,27 +5164,6 @@ export function WonderBoardScreen({
                   </Pressable>
                 ))}
 
-                <View style={styles.toolDivider} />
-
-                <Pressable style={styles.toolBtn} onPress={handleUndo}>
-                  <Text style={styles.toolBtnText}>Hoàn tác</Text>
-                </Pressable>
-                <Pressable style={styles.toolBtn} onPress={handleRedo}>
-                  <Text style={styles.toolBtnText}>Làm lại</Text>
-                </Pressable>
-                <Pressable
-                  style={styles.toolBtn}
-                  onPress={() =>
-                    updateActiveBoard((b) => ({
-                      ...b,
-                      viewport: { offsetX: 0, offsetY: 0, scale: 1 },
-                    }))
-                  }
-                >
-                  <Text style={styles.toolBtnText}>
-                    {Math.round(board.viewport.scale * 100)}%
-                  </Text>
-                </Pressable>
               </ScrollView>
             </View>
           )}
@@ -4586,6 +5174,22 @@ export function WonderBoardScreen({
               isPhone && toolbarCollapsed && { alignSelf: 'flex-end' },
             ]}
           >
+            {!toolbarCollapsed && (
+              <>
+                <Pressable accessibilityRole="button" style={styles.toolBtn} onPress={handleUndo}>
+                  <Text style={styles.toolBtnText}>Hoàn tác</Text>
+                </Pressable>
+                <Pressable accessibilityRole="button" style={styles.toolBtn} onPress={handleRedo}>
+                  <Text style={styles.toolBtnText}>Làm lại</Text>
+                </Pressable>
+                <Pressable accessibilityRole="button" accessibilityLabel={`Thu phóng, ${Math.round(board.viewport.scale * 100)}%`}
+                  accessibilityState={{ expanded: showZoomChoices }} style={styles.toolBtn}
+                  onPress={() => setShowZoomChoices((value) => !value)}>
+                  <Text style={styles.toolBtnText}>{Math.round(board.viewport.scale * 100)}%</Text>
+                </Pressable>
+              </>
+            )}
+            {!isPhone && deferredNotesButton}
             <Pressable
               style={[styles.pillBtn, isPhone && styles.pillBtnPhone, { backgroundColor: theme.uiSurfaceHex }]}
               onPress={() => setToolbarCollapsed((v) => !v)}
@@ -4611,10 +5215,8 @@ export function WonderBoardScreen({
 const styles = StyleSheet.create({
   root: { flex: 1, minHeight: 0, overflow: 'hidden' },
   topBar: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    alignItems: 'center',
-    justifyContent: 'space-between',
+    flexDirection: 'column',
+    alignItems: 'flex-start',
     paddingHorizontal: 14,
     paddingVertical: 9,
     borderBottomWidth: 1,
@@ -4971,5 +5573,6 @@ const styles = StyleSheet.create({
     borderWidth: 3,
     borderColor: '#2F734B',
   },
-  dockMetaRow: { flexDirection: 'row', gap: 8 },
+  dockMetaRow: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', gap: 6 },
+  zoomChoices: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, padding: 8, borderRadius: 12 },
 });

@@ -17,7 +17,8 @@ const chrome = spawn(process.env.CHROME_PATH ?? 'C:\\Program Files\\Google\\Chro
   `--user-data-dir=${profile}`, url,
 ], { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true });
 
-const evidenceDir = fileURLToPath(new URL('../docs/visual-evidence-contrastive/', import.meta.url));
+const evidenceDir = process.env.SEED_TEST_EVIDENCE_DIR ??
+  fileURLToPath(new URL('../docs/visual-evidence-contrastive/', import.meta.url));
 let socket;
 let commandId = 0;
 const pending = new Map();
@@ -190,6 +191,7 @@ try {
   const initial = await snapshot('four-adjacent-annotations');
   assert.equal(initial.targets.length, 4);
   assert.ok(initial.routes.length > 0, 'Safe paths must remain visible');
+  const initialInk = await evaluate(`${hook}.getState().board.strokes`);
   await screenshot('four-regions.png');
 
   const first = initial.routes[0];
@@ -220,6 +222,8 @@ try {
     frames.push(frame);
   }
   await screenshot('zoom-200-percent.png');
+  const preservedInk = await evaluate(`${hook}.getState().board.strokes.slice(0, ${initialInk.length})`);
+  assert.deepEqual(preservedInk, initialInk, 'Rerouting and viewport changes must preserve the original strokes');
   assert.ok(frames.slice(4).some((frame) =>
     frame.routes.some((route) => initial.routes.some((original) =>
       original.id === route.id && (original.route.toX !== route.route.toX || original.route.toY !== route.route.toY)))),
@@ -240,7 +244,45 @@ try {
     .map((route) => ({ frame: frame.label, ...route })));
   assert.deepEqual(failures, []);
   const viewport = await evaluate('({width: innerWidth, height: innerHeight})');
-  const trace = { provenance: 'isolated Chrome profile, typed and geometry fixtures, no live providers', viewport, frames, metrics };
+
+  await command('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+  await command('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
+  await evaluate(`${hook}.setViewport(0.75, 0, 0)`);
+  await evaluate(`${hook}.injectMixedLanguageAnnotations(${JSON.stringify([{
+    box: boxes[0], targetText: '가', suggestedCorrection: '가', explanation: 'Nét giữa nằm bên phải.',
+  }])})`);
+  await waitFor(`(() => {
+    const { board } = ${hook}.getState();
+    return board.annotations.length === 1 && board.annotations[0].animation_progress?.completed &&
+      document.querySelector('[data-testid^="cloud-path-"]')?.getTotalLength() > 0;
+  })()`);
+  const mobileReducedMotion = await snapshot('mobile-reduced-motion');
+  assert.equal(mobileReducedMotion.targets.length, 1);
+  assert.equal(mobileReducedMotion.completedIds.length, 1);
+  assert.deepEqual(mobileReducedMotion.cloudOverlaps, []);
+  await screenshot('mobile-reduced-motion.png');
+
+  await command('Emulation.setDeviceMetricsOverride', { width: 390, height: 225, deviceScaleFactor: 2, mobile: true });
+  await evaluate(`${hook}.setViewport(1, 0, 0)`);
+  await evaluate(`${hook}.injectMixedLanguageAnnotations(${JSON.stringify([{
+    box: { minX: 165, minY: 35, maxX: 225, maxY: 51, width: 60, height: 16 },
+    targetText: '가', suggestedCorrection: '가', explanation: 'Nét giữa nằm bên phải.',
+  }])})`);
+  await waitFor(`document.querySelector('[data-testid^="cloud-path-"]')?.getTotalLength() > 0`);
+  const cloudOnly = await snapshot('no-safe-note-placement');
+  if (cloudOnly.visibleNoteCount !== 0) {
+    console.error('Short viewport layout', await evaluate(`(() => {
+      const canvas = document.querySelector('[data-testid="wonder-canvas"]');
+      return { viewport: [innerWidth, innerHeight], canvas: canvas?.getBoundingClientRect().toJSON(),
+        stage: canvas?.parentElement?.parentElement?.getBoundingClientRect().toJSON(),
+        layouts: ${hook}.getMeasuredLayouts() };
+    })()`));
+  }
+  assert.equal(cloudOnly.visibleCloudCount, 1);
+  assert.equal(cloudOnly.visibleNoteCount, 0);
+  assert.deepEqual(cloudOnly.routes, []);
+  await screenshot('cloud-only.png');
+  const trace = { provenance: 'isolated Chrome profile, typed and geometry fixtures, no live providers', viewport, frames, mobileReducedMotion, cloudOnly, metrics };
   await writeFile(join(evidenceDir, 'browser-trace.json'), JSON.stringify(trace, null, 2));
   console.log(JSON.stringify({ frames: frames.length, routes: routes.length, metrics }, null, 2));
 } finally {

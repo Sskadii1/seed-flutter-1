@@ -20,6 +20,7 @@ const MIME = {
   '.json': 'application/json; charset=utf-8',
   '.png': 'image/png',
   '.svg': 'image/svg+xml',
+  '.wav': 'audio/wav',
 };
 
 function startStaticServer() {
@@ -96,6 +97,509 @@ async function snap(cdp, filename) {
   return target;
 }
 
+async function verifyTopicPedagogy(cdp) {
+  const helpers = `
+    const key = 'seed_korean_learning_state_v1';
+    const pause = () => new Promise((resolve) => setTimeout(resolve, 180));
+    const press = async (label) => {
+      const leaf = [...document.querySelectorAll('div,span')].find((el) =>
+        !el.children.length && el.textContent.trim() === label);
+      if (!leaf) throw new Error('Missing control: ' + label);
+      (leaf.closest('[tabindex="0"], [role="button"], button') || leaf.parentElement).click();
+      await pause();
+    };
+    const type = async (value) => {
+      const input = document.querySelector('input[aria-label="Nhập trợ từ"]');
+      if (!input) throw new Error('Missing topic particle input');
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, value);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      await pause();
+    };
+    const openTopic = async () => {
+      await press('Chào hỏi & Tôi là...');
+      await press('Bắt đầu luyện tập');
+      await press('Giáo viên (Hán-Việt: Tiên sinh)');
+      await press('Kiểm tra');
+      await press('Tiếp tục');
+    };`;
+  const scaffold = await evalJs(cdp, `(async () => {
+    ${helpers}
+    await press('Lộ trình');
+    await openTopic();
+    const noAnswerOptions = ![...document.querySelectorAll('[role="button"]')].some((el) =>
+      el.textContent.trim() === '는' || el.textContent.trim() === '은');
+    await type('은'); await press('Kiểm tra');
+    await press('Gợi ý');
+    const escalatingHint = document.body.textContent.includes('Chữ này có phụ âm cuối');
+    await type('는'); await press('Kiểm tra');
+    await press('Thử lại không gợi ý');
+    const cleanRetry = document.body.textContent.includes('선생님___ 일찍 와요.') &&
+      !document.body.textContent.includes('Đọc lại chữ 저');
+    await type('은'); await press('Kiểm tra');
+    return { noAnswerOptions, escalatingHint, cleanRetry };
+  })()`);
+  assert.deepEqual(scaffold, { noAnswerOptions: true, escalatingHint: true, cleanRetry: true });
+  await snap(cdp, 'phase2-topic-unaided-retry.png');
+  const transfer = await evalJs(cdp, `(async () => {
+    ${helpers}
+    await press('Tiếp tục');
+    const cardKey = 'g-topic-eun-neun::grammar-recognition';
+    const repaired = JSON.parse(localStorage.getItem(key));
+    await press('Đóng');
+    await openTopic();
+    await type('는'); await press('Kiểm tra'); await press('Thử ngữ cảnh mới');
+    const heldOut = document.body.textContent.includes('오늘___ 수업이 있어요.') &&
+      ![...document.querySelectorAll('div,span')].some((el) => !el.children.length && ['Gợi ý', 'Xem đáp án'].includes(el.textContent.trim()));
+    await type('은'); await press('Kiểm tra'); await press('Tiếp tục');
+    const saved = JSON.parse(localStorage.getItem(key));
+    const firstReceipts = Object.values(repaired.learningReceipts);
+    const transferReceipt = Object.values(saved.learningReceipts).find((r) => r.outcome === 'TRANSFER_SUCCESS');
+    const log = JSON.parse(sessionStorage.getItem('seed_pedagogy_session_v1'));
+    await press('Đóng');
+    return {
+      heldOut, firstReviewCount: repaired.cards[cardKey].reps,
+      repairedWithoutProjection: firstReceipts.some((r) => r.outcome === 'GUIDED_REPAIR' && !r.projections.fsrs && !r.projections.bkt),
+      transferWithoutReschedule: transferReceipt?.projections.bkt && !transferReceipt.projections.fsrs && saved.cards[cardKey].reps === 2,
+      deliveryMetadata: [1, 3].every((level) => log.some((row) => row.assistance === level && row.status === 'presented')),
+    };
+  })()`);
+  assert.deepEqual(transfer, { heldOut: true, firstReviewCount: 1, repairedWithoutProjection: true,
+    transferWithoutReschedule: true, deliveryMetadata: true });
+
+  const validSnapshot = await evalJs(cdp, `localStorage.getItem('seed_korean_learning_state_v1')`);
+  await evalJs(cdp, `(() => {
+    const now = Date.now();
+    const id = 'g-topic-eun-neun';
+    const legacy = { totalXp: 7, cards: { [id]: { itemId: id, itemType: 'grammar', unitId: 'unit-1', label: 'Chủ đề',
+      meaningVi: 'Chủ đề', stage: 2, stability: 4, difficulty: 5, reps: 1, lapses: 0, lastReviewAt: now - 864000000, dueAt: now - 86400000 } } };
+    localStorage.setItem('seed_korean_learning_state_v1', JSON.stringify(legacy)); return true;
+  })()`);
+  await cdp.send('Page.reload');
+  await new Promise((resolve) => setTimeout(resolve, 1300));
+  const review = await evalJs(cdp, `(async () => {
+    ${helpers}
+    await press('Ôn tập'); await press('Ôn 1 mục');
+    await type('는'); await press('Kiểm tra'); await press('Tiếp tục');
+    const saved = JSON.parse(localStorage.getItem(key));
+    return { key: Object.keys(saved.cards).join(''), reps: saved.cards['g-topic-eun-neun'].reps,
+      receipts: Object.values(saved.learningReceipts).filter((r) => r.projections.fsrs).length,
+      provenance: saved.historicalIntegrity };
+  })()`);
+  assert.deepEqual(review, { key: 'g-topic-eun-neun', reps: 2, receipts: 1, provenance: 'legacy-provenance-incomplete' });
+  await evalJs(cdp, `localStorage.setItem('seed_korean_learning_state_v1', ${JSON.stringify(validSnapshot)}); true`);
+  console.log('PHASE2_BROWSER_PEDAGOGY_PASSED', JSON.stringify({ scaffold, transfer, review }));
+}
+
+async function verifyCurriculumPilot(cdp, webPort) {
+  const initial = await evalJs(cdp, `localStorage.getItem('seed_korean_learning_state_v1')`);
+  assert.equal(await evalJs(cdp, `document.body.textContent.includes('Thử chương trình')`), false);
+  await evalJs(cdp, `(() => {
+    const key = 'seed_korean_learning_state_v1';
+    const fixture = JSON.parse(localStorage.getItem(key));
+    fixture.completedLessonIds = [...new Set([...fixture.completedLessonIds, 'u1-l1'])];
+    localStorage.setItem(key, JSON.stringify(fixture)); return true;
+  })()`);
+  const seededBaseline = await evalJs(cdp, `localStorage.getItem('seed_korean_learning_state_v1')`);
+  const origin = `http://127.0.0.1:${webPort}`;
+  const { identifier } = await cdp.send('Page.addScriptToEvaluateOnNewDocument', {
+    source: `window.seedPilotRequests = [];
+      const request = window.fetch;
+      window.fetch = function(input, options) {
+        const url = new URL(typeof input === 'string' || input instanceof URL ? input : input.url, location.href);
+        window.seedPilotRequests.push(url.pathname);
+        if (!['127.0.0.1', 'localhost'].includes(url.hostname)) return Promise.reject(new Error('Offline fixture'));
+        return request.call(this, input, options);
+      };`,
+  });
+  const navigate = async (suffix = '') => {
+    await cdp.send('Page.navigate', { url: origin + '/' + suffix });
+    for (let i = 0; i < 35; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 160));
+      if (await evalJs(cdp, `document.body?.textContent.includes('Tiếng Hàn Sơ Cấp 1')`)) return;
+    }
+    throw new Error('Learn map did not render');
+  };
+  await navigate('?curriculumPilot=1');
+  const helpers = `
+    const key = 'seed_korean_curriculum_pilot_v1';
+    const read = () => JSON.parse(localStorage.getItem(key) ?? localStorage.getItem('seed_korean_learning_state_v1'));
+    const pause = () => new Promise((resolve) => setTimeout(resolve, 200));
+    const leaf = (label) => [...document.querySelectorAll('div,span')].find((el) =>
+      !el.children.length && el.textContent.trim() === label);
+    const button = (label) => leaf(label)?.closest('[tabindex], [role="button"], [aria-disabled], button') || leaf(label)?.parentElement;
+    const press = async (label) => {
+      const control = button(label);
+      if (!control) throw new Error('Missing pilot control: ' + label);
+      control.click(); await pause();
+    };
+    const type = async (value) => {
+      const input = [...document.querySelectorAll('input')].find((el) => el.offsetWidth > 0);
+      if (!input) throw new Error('Missing pilot form input for fixture ' + value + '. ' + document.body.textContent.slice(-430));
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, value);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      await pause();
+    };
+    const submit = async (value) => { await type(value); await press('Kiểm tra'); };
+    const intro = async () => { if (leaf('Thử tự nhớ')) await press('Thử tự nhớ'); };
+    const has = (value) => document.body.textContent.includes(value);
+  `;
+  const practice = await evalJs(cdp, `(async () => {
+    ${helpers}
+    const gated = !read().completedLessonIds.includes('pilot-u1-copula') && has('Học trước Luyện 이에요/예요');
+    await press('Luyện 이에요/예요');
+    const introduced = Boolean(leaf('Thử tự nhớ'));
+    await intro();
+    const firstAttemptLocked = button('Gợi ý')?.getAttribute('aria-disabled') === 'true';
+    await submit('이에요');
+    await press('Gợi ý');
+    const componentCue = has('âm tiết cuối 사');
+    await submit('예요');
+    await press('Thử lại không gợi ý');
+    const newRetry = has('선생님___') && !leaf('Gợi ý');
+    await submit('이에요'); await press('Tiếp tục');
+    const copula = read().completedLessonIds.includes('pilot-u1-copula');
+    await press('Về lộ trình');
+    await press('Luyện 이/가 아니에요'); await intro();
+    await submit('가 아니에요'); await press('Thử ngữ cảnh mới');
+    const heldOut = has('Bác bỏ lời giới thiệu nhầm') && !leaf('Xem đáp án');
+    await submit('대학생이 아니에요.'); await press('Tiếp tục');
+    const current = read();
+    const receipts = Object.values(current.learningReceipts);
+    const repair = receipts.some((item) => item.outcome === 'GUIDED_REPAIR' && !item.projections.bkt &&
+      JSON.parse(item.fingerprint).conceptId === 'g-copula-ieyo-yeyo');
+    const transfer = receipts.some((item) => item.outcome === 'TRANSFER_SUCCESS' && item.projections.bkt &&
+      !item.projections.fsrs && !item.projections.elo && JSON.parse(item.fingerprint).conceptId === 'g-copula-negative');
+    await press('Về lộ trình');
+    return { gated, introduced, firstAttemptLocked, componentCue, newRetry, copula, heldOut, repair, transfer };
+  })()`);
+  assert.deepEqual(practice, { gated: true, introduced: true, firstAttemptLocked: true, componentCue: true, newRetry: true,
+    copula: true, heldOut: true, repair: true, transfer: true });
+  const classroom = await evalJs(cdp, `(async () => {
+    ${helpers}
+    await press('Đồ vật trong lớp');
+    const vocab = ['책', '책상', '의자', '가방', '연필', '시계'].every((word) => leaf(word));
+    await press('Bắt đầu luyện tập'); await intro(); await submit('이거');
+    await press('Thử ngữ cảnh mới'); await submit('저거'); await press('Tiếp tục');
+    const card = read().cards['g-pointing-object::contextual-interpretation']?.reps === 1;
+    const receipts = JSON.stringify(read().learningReceipts);
+    await press('Viết với 이거/그거/저거');
+    const board = has('Chỉ đồ vật theo khoảng cách') && has('Kết thúc bài luyện cục bộ');
+    await press('Lộ trình'); await press('Đồ vật trong lớp'); await press('Bắt đầu luyện tập'); await intro();
+    await submit('이거'); await press('Tiếp tục');
+    const beforeTalk = JSON.stringify(read().learningReceipts);
+    await press('Nói với 이거/그거/저거');
+    const talk = Boolean(document.querySelector('#seed-talk-start-call')) && has('Chỉ đồ vật theo khoảng cách');
+    const noCredit = beforeTalk === JSON.stringify(read().learningReceipts) && receipts !== beforeTalk;
+    const noProvider = !window.seedPilotRequests.some((url) => url.includes('/api/') &&
+      /vision|tutor|token|delegate|pronunciation/i.test(url));
+    return { vocab, card, board, talk, noCredit, noProvider };
+  })()`);
+  assert.deepEqual(classroom, { vocab: true, card: true, board: true, talk: true, noCredit: true, noProvider: true });
+  const checkpoint = await evalJs(cdp, `(async () => {
+    ${helpers}
+    await press('Lộ trình');
+    const cards = JSON.stringify(read().cards); const profile = JSON.stringify(read().aiProfile);
+    await press('Checkpoint Unit 1–2');
+    await press('가방'); await press('Kiểm tra'); await press('Tiếp tục');
+    await submit('의자'); await press('Tiếp tục');
+    await submit('예요'); await press('Tiếp tục');
+    await submit('이것'); await press('Tiếp tục');
+    const result = has('4/4') && has('Hoàn thành 4 hoạt động');
+    const unchanged = cards === JSON.stringify(read().cards) && profile === JSON.stringify(read().aiProfile);
+    await press('Về lộ trình');
+    return { result, unchanged, exposed: has('Bạn đã mở lượt kiểm này.') };
+  })()`);
+  assert.deepEqual(checkpoint, { result: true, unchanged: true, exposed: true });
+  await navigate('?curriculumPilot=1');
+  assert.equal(await evalJs(cdp, `document.body.textContent.includes('Bạn đã mở lượt kiểm này.')`), true);
+  await evalJs(cdp, `(async () => {
+    const section = [...document.querySelectorAll('div,span')].find((el) =>
+      !el.children.length && el.textContent.trim() === 'Thử chương trình');
+    section?.scrollIntoView({ block: 'start' });
+    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    return true;
+  })()`);
+  await snap(cdp, 'phase25-curriculum-pilot.png');
+  await evalJs(cdp, `(() => {
+    const key = 'seed_korean_curriculum_pilot_v1';
+    const fixture = JSON.parse(localStorage.getItem(key));
+    for (const [id, card] of Object.entries(fixture.cards)) {
+      card.dueAt = id === 'g-pointing-object::contextual-interpretation' ? Date.now() - 1000 : Date.now() + 864000000;
+    }
+    localStorage.setItem(key, JSON.stringify(fixture)); return true;
+  })()`);
+  await navigate('?curriculumPilot=1');
+  const review = await evalJs(cdp, `(async () => {
+    ${helpers}
+    const id = 'g-pointing-object::contextual-interpretation';
+    const before = read().cards[id]?.reps;
+    await press('Ôn tập'); await press('Ôn 1 mục');
+    await submit('이거'); await press('Tiếp tục');
+    const state = read();
+    return state.cards[id]?.reps === before + 1 && Object.values(state.learningReceipts).some((receipt) => {
+      const entry = JSON.parse(receipt.fingerprint);
+      return receipt.projections.fsrs && entry.source === 'review' && entry.itemId === id;
+    });
+  })()`);
+  assert.equal(review, true);
+  assert.equal(await evalJs(cdp, `localStorage.getItem('seed_korean_learning_state_v1')`), seededBaseline);
+  await evalJs(cdp, `localStorage.setItem('seed_korean_learning_state_v1', ${JSON.stringify(initial)}); true`);
+  await cdp.send('Page.removeScriptToEvaluateOnNewDocument', { identifier });
+  await navigate();
+  console.log('PHASE25_CURRICULUM_BROWSER_PASSED', JSON.stringify({ practice, classroom, checkpoint, review }));
+}
+
+async function verifyResearchPilot(cdp, webPort) {
+  const baseline = await evalJs(cdp, `localStorage.getItem('seed_korean_learning_state_v1')`);
+  const origin = `http://127.0.0.1:${webPort}/`;
+  await cdp.send('Page.navigate', { url: origin + '?researchPilot=1' });
+  await new Promise((resolve) => setTimeout(resolve, 1100));
+  const result = await evalJs(cdp, `(async () => {
+    const key = 'seed_research_feasibility_v1';
+    const pause = () => new Promise((resolve) => setTimeout(resolve, 200));
+    const press = async (label) => {
+      const leaf = [...document.querySelectorAll('div,span')].find((el) =>
+        !el.children.length && el.textContent.trim() === label);
+      if (!leaf) throw new Error('Research fixture missing ' + label);
+      (leaf.closest('[tabindex], [role="button"], button') || leaf.parentElement).click();
+      await pause();
+    };
+    const submit = async (answer) => {
+      const input = document.querySelector('input[aria-label="Câu trả lời"]');
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, answer);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      await pause();
+      await press('Nộp một lần');
+    };
+    const emptyBeforeConsent = localStorage.getItem(key) === null;
+    await press('Đồng ý lưu kết quả cục bộ');
+    await submit('는');
+    await press('Đã học xong');
+    await submit('은');
+    const first = JSON.parse(localStorage.getItem(key));
+    const delayed = document.body.textContent.includes('Mở sau 7 ngày') && !document.querySelector('input');
+    const originalNow = Date.now;
+    const advance = async (days) => {
+      Date.now = () => first.interventionAt + days * 86400000 + 2000;
+      await press('Rút lui và xóa hồ sơ');
+      await press('Hủy yêu cầu xóa');
+    };
+    await advance(7);
+    await submit('는');
+    const delayedTransfer = document.body.textContent.includes('Mở sau 28 ngày') && !document.querySelector('input');
+    await advance(28);
+    await submit('은');
+    Date.now = originalNow;
+    let exported;
+    URL.createObjectURL = (blob) => {
+      exported = blob.text().then(JSON.parse);
+      return 'blob:fixture';
+    };
+    HTMLAnchorElement.prototype.click = () => undefined;
+    await press('Xuất kết quả đã bỏ thông tin nhận dạng trực tiếp');
+    const data = await exported;
+    const structuredOnly = data.participant === first.participant && !('interventionAt' in data) &&
+      data.results.length === 4 && data.results.every((entry) => entry.correct && !('answer' in entry)) &&
+      data.results[2].daysSinceIntervention === 7 && data.results[3].daysSinceIntervention === 28;
+    await press('Rút lui và xóa hồ sơ');
+    const confirmation = localStorage.getItem(key) !== null;
+    await press('Xác nhận xóa hồ sơ cục bộ');
+    return { emptyBeforeConsent, delayed, delayedTransfer, structuredOnly, confirmation, withdrawn: localStorage.getItem(key) === null };
+  })()`);
+  assert.deepEqual(result, { emptyBeforeConsent: true, delayed: true, delayedTransfer: true,
+    structuredOnly: true, confirmation: true, withdrawn: true });
+  assert.equal(await evalJs(cdp, `localStorage.getItem('seed_korean_learning_state_v1')`), baseline);
+  await cdp.send('Page.navigate', { url: origin });
+  await new Promise((resolve) => setTimeout(resolve, 1000));
+  console.log('PHASE3_RESEARCH_BROWSER_PASSED', JSON.stringify(result));
+}
+
+async function verifyBeginnerJourney(cdp, webPort) {
+  const profile = 'seed_korean_curriculum_pilot_v1';
+  const ordinary = 'seed_korean_learning_state_v1';
+  const origin = `http://127.0.0.1:${webPort}/`;
+  const snapshot = await evalJs(cdp, `[${JSON.stringify(profile)}, ${JSON.stringify(ordinary)}].map((key) => localStorage.getItem(key))`);
+  const navigate = async (query = '') => {
+    await cdp.send('Page.navigate', { url: origin + query });
+    await new Promise((resolve) => setTimeout(resolve, 1100));
+  };
+  const helpers = `
+    const read = () => JSON.parse(localStorage.getItem(${JSON.stringify(profile)}));
+    const pause = (ms = 180) => new Promise((resolve) => setTimeout(resolve, ms));
+    const control = (label) => {
+      const scope = document.querySelector('[role="dialog"]') ?? document;
+      const leaf = [...scope.querySelectorAll('div,span')].findLast((el) =>
+        !el.children.length && el.getClientRects().length && el.textContent.trim() === label);
+      if (!leaf) throw new Error('Missing beginner control ' + label + '\\n' + document.body.innerText.slice(-1050));
+      return leaf.closest('[role="button"],[role="checkbox"],[tabindex],[aria-disabled],button') || leaf.parentElement;
+    };
+    const press = async (label) => { control(label).click(); await pause(); };
+    const type = async (label, value) => {
+      const input = [...document.querySelectorAll('input, textarea')].find((el) => el.getAttribute('aria-label') === label);
+      Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), 'value').set.call(input, value);
+      input.dispatchEvent(new Event('input', { bubbles: true })); await pause();
+    };
+    const has = (value) => document.body.innerText.includes(value);
+  `;
+  const run = (body) => evalJs(cdp, `(async () => { ${helpers} ${body} })()`);
+  assert.equal(await run(`return !has('Mở Sound Lab') && !has('Nhiệm vụ giao tiếp');`), true);
+  await evalJs(cdp, `
+    localStorage.removeItem(${JSON.stringify(profile)});
+    localStorage.removeItem(${JSON.stringify(ordinary)});
+    true
+  `);
+  await navigate('?curriculumPilot=1');
+  const firstSession = await run(`
+    const noBeforeOnboarding = (read()?.totalXp ?? 0) === 0;
+    await press('Mới bắt đầu');
+    const selfReportIsPreference = !Object.keys(read()?.learningReceipts ?? {}).length;
+    await press('Bắt đầu học');
+    const instruction = has('Âm tiết Hangul luôn cần phụ âm đầu + nguyên âm');
+    await press('Nghe 어');
+    await press('Bắt đầu luyện tập');
+    const waitForAudio = control('어').getAttribute('aria-disabled') === 'true' &&
+      control('Kiểm tra').getAttribute('aria-disabled') === 'true';
+    await press('Nghe câu hỏi');
+    await pause(600);
+    const audioPlayed = has('Đã nghe âm mẫu tổng hợp.');
+    await press('어'); await press('Kiểm tra'); await press('Tiếp tục');
+    await press('Nghe câu hỏi'); await pause(600);
+    await press('으'); await press('Kiểm tra'); await press('Tiếp tục');
+    await press('ㄴ'); await press('ㅗ'); await press('Kiểm tra');
+    const prompted = has('Gợi ý tự sửa');
+    await press('Xóa'); await press('ㅇ'); await press('ㅗ'); await press('Kiểm tra');
+    await press('Tiếp tục');
+    if (!has('Thử viết Hangul trên Board')) {
+      await press('ㅇ'); await press('ㅗ'); await press('Kiểm tra'); await press('Tiếp tục');
+    }
+    const learned = read();
+    const stored = Object.values(learned.learningReceipts);
+    const listening = stored.some((receipt) => {
+      const observation = JSON.parse(receipt.fingerprint);
+      return observation.skill === 'listening-discrimination' && observation.conceptId === 'p-vowel-eo-o' &&
+        receipt.outcome === 'INDEPENDENT_SUCCESS' && receipt.projections.fsrs;
+    });
+    const guided = stored.some((receipt) => receipt.outcome === 'GUIDED_REPAIR' &&
+      !receipt.projections.bkt && !receipt.projections.elo && !receipt.projections.fsrs);
+    const noSpeaking = Object.keys(learned.aiProfile.evidenceSkills).every((key) => !key.includes('spoken-production'));
+    await press('Thử viết Hangul trên Board');
+    const board = has('Thử viết một khối Hangul');
+    const handoffUnchanged = JSON.stringify(read().learningReceipts) === JSON.stringify(learned.learningReceipts);
+    return { noBeforeOnboarding, selfReportIsPreference, instruction, waitForAudio, audioPlayed, prompted, listening, guided, noSpeaking, board, handoffUnchanged };
+  `);
+  assert.deepEqual(firstSession, {
+    noBeforeOnboarding: true, selfReportIsPreference: true, instruction: true, waitForAudio: true, audioPlayed: true, prompted: true,
+    listening: true, guided: true, noSpeaking: true, board: true, handoffUnchanged: true,
+  });
+  const canvas = await evalJs(cdp, `document.querySelector('[data-testid="wonder-canvas"]').getBoundingClientRect().toJSON()`);
+  const drag = async (points) => {
+    for (const [index, point] of points.entries()) {
+      await cdp.send('Input.dispatchMouseEvent', {
+        type: index === 0 ? 'mousePressed' : 'mouseMoved', button: 'left', buttons: 1,
+        x: canvas.left + point[0], y: canvas.top + point[1], clickCount: index === 0 ? 1 : 0,
+      });
+    }
+    const [x, y] = points.at(-1);
+    await cdp.send('Input.dispatchMouseEvent', {
+      type: 'mouseReleased', button: 'left', clickCount: 1, x: canvas.left + x, y: canvas.top + y,
+    });
+  };
+  await drag([[340, 220], [359, 246], [381, 224]]);
+  await run(`await press('Chọn');`);
+  await drag([[315, 185], [425, 185], [425, 280], [315, 280], [315, 185]]);
+  const sampleExport = await run(`
+    await press('Cài đặt');
+    const selected = has('1 nét viết tay được chọn');
+    await type('Chữ dự định viết', 'fixture CDP');
+    const optIn = control('Tải tệp mẫu nét viết').getAttribute('aria-disabled') === 'true';
+    let data;
+    const createURL = URL.createObjectURL;
+    const click = HTMLAnchorElement.prototype.click;
+    URL.createObjectURL = (blob) => { data = blob.text().then(JSON.parse); return 'blob:handwriting-fixture'; };
+    HTMLAnchorElement.prototype.click = () => {};
+    await press('☐ Tôi đồng ý xuất các nét đã chọn và nhãn tôi nhập vào tệp cục bộ để đánh giá nhận dạng.');
+    await press('Tải tệp mẫu nét viết');
+    URL.createObjectURL = createURL;
+    HTMLAnchorElement.prototype.click = click;
+    const exported = await data;
+    return {
+      selected, optIn, valid: exported?.strokes.length === 1 && exported.strokes[0].points.length > 1 &&
+        exported.label.writerIntendedText === 'fixture CDP' && exported.label.status === 'PENDING_INDEPENDENT_REVIEW' &&
+        exported.rights.localResearch && !exported.rights.provider && !exported.rights.publication &&
+        exported.split === 'development-only' && exported.rights.crop &&
+        exported.crop.png.startsWith('data:image/png;base64,') && exported.crop.transform.pixelWidth >= 96,
+    };
+  `);
+  assert.deepEqual(sampleExport, { selected: true, optIn: true, valid: true });
+  await run(`
+    const fixture = read();
+    for (const [key, card] of Object.entries(fixture.cards)) {
+      card.dueAt = key === 'p-vowel-eo-o::listening-discrimination' ? Date.now() - 1000 : Date.now() + 864000000;
+    }
+    fixture.completedLessonIds = [...new Set([...fixture.completedLessonIds, 'u1-l1', 'u1-l2', 'u1-l3',
+      'pilot-u1-copula', 'pilot-u2-classroom', 'pilot-u2-object-question', 'pilot-u2-object-determiner'])];
+    localStorage.setItem(${JSON.stringify(profile)}, JSON.stringify(fixture));
+  `);
+  await navigate('?curriculumPilot=1');
+  const followup = await run(`
+    const key = 'p-vowel-eo-o::listening-discrimination';
+    const oldReps = read().cards[key]?.reps;
+    await press('Ôn tập'); await press('Ôn 1 mục');
+    await press('Nghe câu hỏi'); await pause(600);
+    await press('어'); await press('Kiểm tra'); await press('Tiếp tục'); await press('Về lộ trình');
+    const exactReview = read().cards[key]?.reps === oldReps + 1;
+    await press('Lộ trình');
+    const beforeMission = JSON.stringify(read());
+    await press('Gặp bạn mới');
+    const optionalContext = !has('Khi bạn bắt đầu cuộc gọi, Talk sẽ gửi bối cảnh nhiệm vụ');
+    await press('Dùng bối cảnh nhiệm vụ cho cuộc gọi kế tiếp');
+    const consent = has('Khi bạn bắt đầu cuộc gọi, Talk sẽ gửi bối cảnh nhiệm vụ');
+    await press('Tắt chia sẻ bối cảnh nhiệm vụ');
+    await press('☐ Tôi đã chào.');
+    await press('☐ Tôi đã hỏi hoặc giới thiệu tên.');
+    await press('☐ Tôi đã nói hoặc trả lời về một thông tin cá nhân hư cấu.');
+    const finishedMission = has('Đã tự đánh dấu hoàn thành nhiệm vụ.');
+    await press('Rời nhiệm vụ');
+    await press('Lộ trình');
+    const returnedToLearn = has('Mở Sound Lab') && !has('Đã tự đánh dấu hoàn thành nhiệm vụ.');
+    await press('Đồ vật thất lạc trong lớp');
+    const classroomContext = has('Người đối thoại giữ một quyển sách');
+    await press('Rời nhiệm vụ');
+    await press('Mở Sound Lab');
+    const soundInTalk = has('Nghe phân biệt 어 và 오') && has('Bắt đầu luyện tập');
+    await press('Đóng');
+    await press('Lộ trình');
+    const unchangedLearning = JSON.stringify(read()) === beforeMission;
+    return { exactReview, optionalContext, consent, finishedMission, returnedToLearn, classroomContext, soundInTalk, unchangedLearning };
+  `);
+  assert.deepEqual(followup, { exactReview: true, optionalContext: true, consent: true, finishedMission: true, returnedToLearn: true,
+    classroomContext: true, soundInTalk: true, unchangedLearning: true });
+  const beforeReview = await evalJs(cdp, `localStorage.getItem(${JSON.stringify(profile)})`);
+  await navigate('?reviewerPilot=1');
+  const reviewer = await run(`
+    await press('Kiểm tra và xem đáp án');
+    const transfer = has('Transfer');
+    await type('Mã người duyệt', 'reviewer-fixture');
+    await type('Vấn đề cần sửa', 'Kiểm tra cách giải thích.');
+    await press('Lưu vấn đề trên máy này');
+    const log = JSON.parse(localStorage.getItem('seed-curriculum-review-issues-v1'));
+    return transfer && log.length === 1 && log[0].reviewer === 'reviewer-fixture' &&
+      Boolean(log[0].contentVersion && log[0].rubricVersion && log[0].scope) && log[0].decision === 'issue-reported';
+  `);
+  assert.equal(reviewer, true);
+  assert.equal(await evalJs(cdp, `localStorage.getItem(${JSON.stringify(profile)})`), beforeReview);
+  assert.equal(await evalJs(cdp, `localStorage.getItem(${JSON.stringify(ordinary)})`), null);
+  await snap(cdp, 'phase4-reviewer.png');
+  await evalJs(cdp, `
+    const restore = (key, value) => value === null ? localStorage.removeItem(key) : localStorage.setItem(key, value);
+    restore(${JSON.stringify(profile)}, ${JSON.stringify(snapshot[0])});
+    restore(${JSON.stringify(ordinary)}, ${JSON.stringify(snapshot[1])});
+    true
+  `);
+  await navigate();
+  console.log('PHASE4_BEGINNER_BROWSER_PASSED', JSON.stringify({ firstSession, sampleExport, followup, reviewer }));
+}
+
 async function main() {
   assert.equal(
     fs.existsSync(path.join(DIST_DIR, 'index.html')),
@@ -126,6 +630,7 @@ async function main() {
       '--no-default-browser-check',
       '--use-fake-ui-for-media-stream',
       '--use-fake-device-for-media-stream',
+      '--autoplay-policy=no-user-gesture-required',
       '--remote-debugging-port=0',
       `--user-data-dir=${tmpDir}`,
       '--window-size=1280,840',
@@ -312,7 +817,10 @@ async function main() {
 
     // Start Call WITHOUT legacy opt-in -> MUST open real mic & stay honestly blocked (NO silent DeepSeek downgrade!)
     await evalJs(cdp, `document.querySelector('#seed-talk-start-call').click(); true;`);
-    await new Promise((r) => setTimeout(r, 900));
+    for (let i = 0; i < 30; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      if (await evalJs(cdp, `Boolean(document.querySelector('#seed-talk-error-banner'))`)) break;
+    }
 
     const activeState = await evalJs(
       cdp,
@@ -424,6 +932,42 @@ async function main() {
     );
     assert.equal(mobileOk, true, 'Mobile SEED Talk layout must not overflow horizontally');
     await snap(cdp, 'talk-04-mobile-responsive.png');
+
+    await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 820, deviceScaleFactor: 1, mobile: false });
+    await verifyTopicPedagogy(cdp);
+    await verifyCurriculumPilot(cdp, webPort);
+    await verifyResearchPilot(cdp, webPort);
+    await verifyBeginnerJourney(cdp, webPort);
+    await cdp.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+
+    // The isolated browser profile already has a v1 learner snapshot from the lesson above.
+    const corruptSnapshot = await evalJs(cdp, `(() => {
+      const key = 'seed_korean_learning_state_v1';
+      const before = JSON.parse(localStorage.getItem(key));
+      const raw = JSON.stringify({ ...before, totalXp: 73, cards: null });
+      localStorage.setItem(key, raw);
+      return raw;
+    })()`);
+    await cdp.send('Page.reload');
+    let recoveryView;
+    for (let i = 0; i < 40; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 120));
+      recoveryView = await evalJs(cdp, `(() => {
+        const text = document.body.textContent;
+        const mobileStats = document.querySelector('#seed-mobile-header');
+        return {
+          warning: text.includes('Hồ sơ học cần phục hồi'),
+          xp: [...(mobileStats?.querySelectorAll('div, span') ?? [])].some((el) =>
+            !el.children.length && el.textContent.trim() === '73'),
+          learn: text.includes('Lộ trình'),
+        };
+      })()`);
+      if (recoveryView.warning && recoveryView.xp && recoveryView.learn) break;
+    }
+    await snap(cdp, 'learning-recovery-cards-null.png');
+    assert.deepEqual(recoveryView, { warning: true, xp: true, learn: true }, 'Recoverable learner snapshot must load Learn with a visible warning and retained XP');
+    assert.equal(await evalJs(cdp, `localStorage.getItem('seed_korean_learning_state_v1')`), corruptSnapshot);
+    console.log('PHASE1_1_BROWSER_RECOVERY_PASSED');
 
     assert.equal(consoleErrors.length, 0, `Unexpected runtime errors: ${consoleErrors.join('\n')}`);
     console.log('SEED_TALK_V3_BROWSER_VERIFICATION_PASSED');

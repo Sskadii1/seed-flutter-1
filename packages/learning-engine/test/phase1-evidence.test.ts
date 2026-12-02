@@ -6,7 +6,7 @@ import {
 } from '@seed/schema';
 import {
   approveTalkToolActions, bindBoardEvidence, boardObservation, buildDueReviewQueue, checkExerciseCorrectness,
-  computeBktStep, CONCEPT_ALIASES, CONCEPT_RELATIONS, CONCEPTS, createInitialTalkSessionState,
+  computeBktStep, CONCEPT_ALIASES, CONCEPT_RELATIONS, CONCEPTS, createEmptyTalkLearningMemory, createInitialTalkSessionState,
   createTalkTranscriptTracker, evaluateExerciseSubmission, getAllExercises, initFsrsCard, learningEligibility,
   LEARNING_POLICY_VERSION, LESSON_RUBRIC_VERSION, MS_PER_DAY, nextInterval, nextLessonPhase,
   reduceTalkSessionState, retrievability, reviewFsrsCard, selectAdaptivePractice, talkObservation, TASKS,
@@ -14,10 +14,12 @@ import {
 } from '../src';
 import {
   applyExerciseOutcome, commitLearningObservation, createInitialState, LEARNING_STORAGE_KEY,
-  loadLearningState, markLessonCompleted, runDemo30DaySimulation, type SeedLearningState,
+  loadLearningState, markLessonCompleted, recordRankerDecision, runDemo30DaySimulation, withLearnerLock,
+  type SeedLearningState,
 } from '../../../apps/mobile/src/store/learningStore';
 import { createBrowserVisionProvider, requestWonderServerTutor, resolveWonderAnnotationTarget } from '../../../apps/mobile/src/lib/wonderGateway';
-import { requestTalkPronunciationAssessment } from '../../../apps/mobile/src/lib/talkTransport';
+import { GeminiLiveTalkTransport, requestTalkPronunciationAssessment, type LiveTalkTransport } from '../../../apps/mobile/src/lib/talkTransport';
+import { TalkAudioEngine, type TalkAudioEngineCallbacks } from '../../../apps/mobile/src/lib/talkAudioEngine';
 
 class MemoryStorage {
   values = new Map<string, string>();
@@ -137,6 +139,131 @@ test('T05 only explicit final transcript can enter the recording path', () => {
   assert.equal(tracker.observe({ text: final.text, finished: true }), null);
 });
 
+test('C01–C08 final identity follows audio ranges across repeats, replay and ambiguous packets', () => {
+  let sequence = 0;
+  const tracker = createTalkTranscriptTracker(() => `turn-${++sequence}`);
+  const first = tracker.observe({ text: '네', finished: true }, false, { start: 10, end: 20 })!;
+  tracker.beginActivity(25);
+  const repeat = tracker.observe({ text: '네', finished: true }, false, { start: 25, end: 35 })!;
+  assert.notEqual(first.id, repeat.id);
+  assert.equal(tracker.observe({ text: '네', finished: true }, false, { start: 25, end: 35 }), null);
+  assert.equal(tracker.observe({ text: '네', finished: true }, false, { start: 10, end: 20 }), null);
+  assert.equal(tracker.observe({ text: '아니요', finished: true }), null);
+
+  tracker.beginActivity(42);
+  const draft = tracker.observe({ text: '저는 커피가…', finished: true }, true, { start: 42, end: 44 })!;
+  assert.equal(draft.final, false);
+  assert.equal(tracker.current(), null);
+  assert.equal(tracker.observe({ text: '네', finished: true }), null);
+  const repaired = tracker.observe({ text: '저는 커피가… 아니, 커피를 마셔요.', finished: true }, false, { start: 42, end: 51 })!;
+  assert.equal(repaired.id, draft.id);
+  assert.equal(repaired.text, '저는 커피가… 아니, 커피를 마셔요.');
+  assert.notEqual(repaired.id, repeat.id);
+});
+
+test('C09–C14/C16/C19/C20 Gemini wire ordering, interruption, resumption and cleanup with fake PCM', async (t) => {
+  const tag = Object.getOwnPropertyDescriptor(globalThis, 'WebSocket');
+  const sockets: Socket[] = [];
+  class Socket {
+    static readonly OPEN = 1;
+    readyState = Socket.OPEN;
+    bufferedAmount = 0;
+    onopen?: () => void;
+    onmessage?: (ev: { data: string | Blob }) => void;
+    onclose?: (ev: { code: number }) => void;
+    sent: Array<Record<string, unknown>> = [];
+    constructor() { sockets.push(this); }
+    send(data: string) { this.sent.push(JSON.parse(data)); }
+    packet(message: object, asBlob = false) {
+      const data = JSON.stringify(message);
+      this.onmessage?.({ data: asBlob ? new Blob([data]) : data });
+    }
+    close() {
+      this.readyState = 3;
+      this.onclose?.({ code: 1000 });
+    }
+  }
+  Object.defineProperty(globalThis, 'WebSocket', { configurable: true, writable: true, value: Socket });
+  t.after(() => {
+    if (tag) Object.defineProperty(globalThis, 'WebSocket', tag);
+  });
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ tokenName: 'fixture', model: 'gemini-3.8-live', wsEndpoint: 'wss://fixture.invalid' }));
+  let callbacks: TalkAudioEngineCallbacks = {};
+  const audio = new TalkAudioEngine();
+  t.mock.method(audio, 'setCallbacks', (next: TalkAudioEngineCallbacks) => { callbacks = next; });
+  const play = t.mock.method(audio, 'enqueuePcm24kBase64', () => {});
+  const cancel = t.mock.method(audio, 'cancelPlayback', () => 1);
+  const session = createInitialTalkSessionState();
+  const finalized: Array<{ text: string; id: string }> = [];
+  const events: Parameters<LiveTalkTransport['connect']>[0]['events'] = {
+    onConnectionReady() {}, onSubtitle() {}, onAiAudioStarted() {}, onAiAudioFinished() {},
+    onError(message) { assert.fail(message); }, onBargeInDetected() {}, onPedagogyResult() {},
+    onUserTurnTranscript(text, _confidence, id) { finalized.push({ text, id }); },
+  };
+  const params = { audio, preferences: session.preferences, memory: createEmptyTalkLearningMemory(), eloRating: 1000, getSession: () => session, events };
+  const transport = new GeminiLiveTalkTransport({ gatewayUrl: 'http://127.0.0.1', gatewayToken: '' });
+  t.after(() => transport.disconnect());
+  const waitUntil = async (condition: () => boolean) => {
+    for (let i = 0; i < 250 && !condition(); i++) await new Promise((resolve) => setTimeout(resolve, 8));
+    assert.ok(condition());
+  };
+  const final = (text: string, startOffset?: string, endOffset?: string, interrupted = false) => ({
+    serverContent: { interrupted, inputTranscription: { text, finished: true, startOffset, endOffset } },
+  });
+  const connect = transport.connect(params);
+  await waitUntil(() => sockets.length === 1);
+  const first = sockets[0];
+  first.onopen?.();
+  first.packet({ setupComplete: {} });
+  await connect;
+  assert.equal(session.preferences.showSubtitles, false);
+  callbacks.onPcm16kChunk?.('AA==', 2, 0.01);
+  assert.ok(first.sent.some((packet) => packet.realtimeInput));
+  first.packet(final('네', '0.1s', '0.3s'), true);
+  first.packet({ serverContent: { turnComplete: true, generationComplete: true } });
+  first.packet(final('네'));
+  first.packet({ voiceActivity: { type: 'ACTIVITY_START', audioOffset: '1s' } });
+  first.packet(final('네', '1s', '1.2s', true));
+  first.packet(final('네', '0.100s', '0.300s'));
+  first.packet({ serverContent: { modelTurn: { parts: [{ inlineData: { data: 'AA==' } }] } } });
+  first.packet({ sessionResumptionUpdate: { resumable: true, newHandle: 'fixture-resume' } });
+  await waitUntil(() => play.mock.callCount() === 1);
+  assert.deepEqual(finalized.map((turn) => turn.text), ['네', '네']);
+  assert.notEqual(finalized[0].id, finalized[1].id);
+  assert.equal(cancel.mock.callCount(), 1);
+
+  first.close();
+  await waitUntil(() => sockets.length === 2);
+  const resumed = sockets[1];
+  resumed.onopen?.();
+  assert.equal((resumed.sent[0].setup as { sessionResumption: { handle: string } }).sessionResumption.handle, 'fixture-resume');
+  resumed.packet({ setupComplete: {} });
+  resumed.packet(final('네', '1s', '1.2s'));
+  first.packet(final('cũ', '2s', '2.3s'), true);
+  await waitUntil(() => Boolean(callbacks.onPcm16kChunk));
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  callbacks.onPcm16kChunk?.('AA==', 2, 0.01);
+  resumed.packet({ voiceActivity: { type: 'ACTIVITY_START', audioOffset: '3s' } });
+  resumed.packet(final('Vâng, 저는 학생이에요', '3s', '3.5s'));
+  await waitUntil(() => finalized.length === 3);
+  assert.deepEqual(finalized.map((turn) => turn.text), ['네', '네', 'Vâng, 저는 학생이에요']);
+
+  await transport.disconnect();
+  assert.equal(resumed.readyState, 3);
+  assert.equal(callbacks.onPcm16kChunk, undefined);
+  resumed.packet(final('cũ', '4s', '4.4s'));
+  const newCall = new GeminiLiveTalkTransport({ gatewayUrl: 'http://127.0.0.1', gatewayToken: '' });
+  t.after(() => newCall.disconnect());
+  const connectAgain = newCall.connect(params);
+  await waitUntil(() => sockets.length === 3);
+  sockets[2].packet({ setupComplete: {} });
+  await connectAgain;
+  sockets[2].packet(final('네', '0.1s', '0.3s'));
+  await waitUntil(() => finalized.length === 4);
+  assert.equal(finalized[3].text, '네');
+  assert.equal(new Set(finalized.map((turn) => turn.id)).size, 4);
+});
+
 test('T06 within-turn self repair: interim error is never stored, final text with unknown recognition stays ungraded', () => {
   const storage = new MemoryStorage();
   const state = createInitialState();
@@ -150,6 +277,27 @@ test('T06 within-turn self repair: interim error is never stored, final text wit
   assert.equal(final.outcome, 'SELF_CORRECTION');
   assert.equal(result.nextState.aiProfile, state.aiProfile);
   assert.deepEqual(result.nextState.cards, {});
+});
+
+test('C15 two genuine repetitions retain practice history and neither confers mastery', () => {
+  let n = 0;
+  const tracker = createTalkTranscriptTracker(() => `shadow-${++n}`);
+  const storage = new MemoryStorage();
+  const initial = createInitialState();
+  for (const start of [0, 20]) {
+    const turn = tracker.observe({ text: '가', finished: true }, false, { start, end: start + 10 })!;
+    const observation = talkObservation(initial.learnerScope!, {
+      ...talkEvent(turn.text, 'final'), sourceUtteranceId: turn.id, kind: 'repetition_after_demo',
+    });
+    assert.equal(commitLearningObservation(initial, observation, storage).status, 'accepted');
+    assert.equal(commitLearningObservation(initial, observation, storage).status, 'duplicate');
+  }
+  const stored = loadLearningState(storage);
+  assert.deepEqual(stored.cards, {});
+  assert.deepEqual(stored.aiProfile, initial.aiProfile);
+  assert.equal(Object.values(stored.learningReceipts!).length, 2);
+  assert.ok(Object.values(stored.learningReceipts!).every((record) =>
+    record.outcome === 'DEMONSTRATION_REPETITION' && record.projections.engagement && !record.projections.bkt));
 });
 
 test('T07 exposure, model repetition and guided repair remain history only', () => {
@@ -341,6 +489,160 @@ test('T18 interrupted single-key write leaves previous snapshot replayable and r
   assert.equal(storage.getItem(LEARNING_STORAGE_KEY), '{broken');
 });
 
+test('A01 valid JSON with cards:null cannot crash the Learn map', () => {
+  const storage = new MemoryStorage();
+  const raw = JSON.stringify({ ...createInitialState(), cards: null });
+  storage.setItem(LEARNING_STORAGE_KEY, raw);
+  assert.deepEqual(Object.values(loadLearningState(storage).cards), []);
+  assert.equal(loadLearningState(storage).recovery?.status, 'degraded');
+  assert.equal(storage.getItem(LEARNING_STORAGE_KEY), raw);
+});
+
+for (const [id, field, change] of [
+  ['A02', 'cards', { cards: [] }],
+  ['A03', 'attempts', { attempts: null }],
+  ['A04', 'cards', { cards: { broken: { itemId: 'broken', dueAt: 'yesterday' } } }],
+  ['A05', 'aiProfile.skills', { aiProfile: { ...createInitialState().aiProfile, skills: {
+    ...createInitialState().aiProfile.skills, kc_morph_particles: {
+      ...createInitialState().aiProfile.skills.kc_morph_particles, pKnown: 1.1,
+    },
+  } } }],
+  ['A06', 'aiProfile.eloRating', { aiProfile: { ...createInitialState().aiProfile, eloRating: -1 } }],
+  ['A07', 'learningReceipts', { learningReceipts: { damaged: {
+    fingerprint: 'not JSON', outcome: 'EXPOSURE', occurredAt: now,
+    projections: { history: true, bkt: false, elo: false, fsrs: false, memory: true, engagement: false },
+  } } }],
+] as const) {
+  test(`${id} validates ${field} and retains unaffected progress`, () => {
+    const storage = new MemoryStorage();
+    const raw = JSON.stringify({ ...createInitialState(), totalXp: 42, ...change });
+    storage.setItem(LEARNING_STORAGE_KEY, raw);
+    const state = loadLearningState(storage);
+    assert.ok(state.recovery?.fields.includes(field));
+    assert.equal(state.totalXp, 42);
+    assert.equal(commitLearningObservation(state, sample(state), storage).status, 'storage_error');
+    assert.equal(storage.getItem(LEARNING_STORAGE_KEY), raw);
+  });
+}
+
+test('A08 missing legacy fields migrate with historical provenance and defaults', () => {
+  const storage = new MemoryStorage();
+  const raw = '{"totalXp":12,"completedLessonIds":["u0-l1"]}';
+  storage.setItem(LEARNING_STORAGE_KEY, raw);
+  const state = loadLearningState(storage);
+  assert.equal(state.recovery, undefined);
+  assert.equal(state.historicalIntegrity, 'legacy-provenance-incomplete');
+  assert.equal(state.totalXp, 12);
+  assert.deepEqual(state.completedLessonIds, ['u0-l1']);
+  assert.deepEqual(state.learningReceipts, {});
+  assert.equal(storage.getItem(LEARNING_STORAGE_KEY), raw);
+});
+
+test('A17 an older due card without elapsed telemetry keeps its exact key and review history', () => {
+  const storage = new MemoryStorage();
+  const key = grammar.conceptId;
+  const { lastElapsedDays: _elapsed, ...legacyCard } = dueCard(key, 'grammar');
+  storage.setItem(LEARNING_STORAGE_KEY, JSON.stringify({ cards: { [key]: legacyCard }, totalXp: 10 }));
+  const loaded = loadLearningState(storage);
+  assert.equal(loaded.recovery, undefined);
+  assert.deepEqual(loaded.cards[key], legacyCard);
+  assert.equal(loaded.historicalIntegrity, 'legacy-provenance-incomplete');
+  const result = practical(loaded, grammar.exercise.id, 'INDEPENDENT_SUCCESS', storage, key);
+  assert.equal(result.status, 'accepted');
+  const reloaded = loadLearningState(storage);
+  assert.equal(reloaded.recovery, undefined);
+  assert.deepEqual(Object.keys(reloaded.cards), [key]);
+  assert.equal(reloaded.cards[key].reps, legacyCard.reps + 1);
+  assert.equal(reloaded.cards[key].lastElapsedDays, 10);
+});
+
+for (const [id, raw, field] of [
+  ['A09', '{broken', 'json'],
+  ['A09 empty bytes', '', 'json'],
+  ['A10', '{"evidenceVersion":2,"cards":{}}', 'future-version'],
+  ['A10 invalid version type', '{"evidenceVersion":"1"}', 'unsupported-version'],
+] as const) {
+  test(`${id} requires explicit recovery and preserves the original bytes`, () => {
+    const storage = new MemoryStorage();
+    storage.setItem(LEARNING_STORAGE_KEY, raw);
+    const state = loadLearningState(storage);
+    assert.deepEqual(state.recovery, { status: 'recovery-required', fields: [field] });
+    assert.equal(commitLearningObservation(state, sample(state), storage).status, 'storage_error');
+    assert.equal(storage.getItem(LEARNING_STORAGE_KEY), raw);
+  });
+}
+
+test('A11/A13/A14/A15 partial history survives reload and all writes are blocked without backup quota', () => {
+  const storage = new MemoryStorage();
+  const initial = createInitialState();
+  const o = sample(initial, { attemptId: 'exercise-attempt' });
+  const original = practical(initial, grammar.exercise.id, 'INDEPENDENT_SUCCESS', storage).nextState;
+  const extraCard = dueCard('p-stop-coronal', 'phoneme');
+  const raw = JSON.stringify({ ...original, cards: { broken: null, [extraCard.itemId]: extraCard }, attempts: [...original.attempts, {}] });
+  storage.setItem(LEARNING_STORAGE_KEY, raw);
+  storage.failWrites = true;
+  const state = loadLearningState(storage);
+  assert.deepEqual(state.attempts, original.attempts);
+  assert.deepEqual(state.cards, { [extraCard.itemId]: extraCard });
+  assert.deepEqual(state.learningReceipts, original.learningReceipts);
+  assert.equal(state.totalXp, original.totalXp);
+  assert.ok(state.recovery?.fields.includes('projections'));
+  assert.deepEqual(loadLearningState(storage), state);
+  assert.equal(commitLearningObservation(initial, o, storage).status, 'storage_error');
+  assert.deepEqual(markLessonCompleted(initial, 'u0-l1', storage), state);
+  assert.deepEqual(recordRankerDecision(initial, {
+    policyVersion: 'fixture', intent: 'general', eligibleIds: [], selections: [], occurredAt: now,
+  }, storage), state);
+  assert.equal(storage.getItem(LEARNING_STORAGE_KEY), raw);
+
+  storage.failWrites = false;
+  storage.setItem(LEARNING_STORAGE_KEY, JSON.stringify(original));
+  const recovered = loadLearningState(storage);
+  assert.equal(recovered.recovery, undefined);
+  assert.equal(commitLearningObservation(recovered, o, storage).status, 'duplicate');
+  assert.equal(recovered.cards[grammar.itemId!].reps, 1);
+});
+
+test('A12/A16 current snapshot round-trip and atomic quota failure preserve model, receipts and progress', () => {
+  const storage = new MemoryStorage();
+  const initial = createInitialState();
+  const committed = practical(initial, grammar.exercise.id, 'INDEPENDENT_SUCCESS', storage).nextState;
+  const previous = markLessonCompleted(committed, grammar.lessonId, storage);
+  const bytes = storage.getItem(LEARNING_STORAGE_KEY);
+  const loaded = loadLearningState(storage);
+  assert.equal(loaded.recovery, undefined);
+  assert.deepEqual(JSON.parse(JSON.stringify(loaded)), JSON.parse(JSON.stringify(previous)));
+  storage.failWrites = true;
+  assert.equal(commitLearningObservation(loaded, sample(loaded, { attemptId: 'another' }), storage).status, 'storage_error');
+  assert.equal(storage.getItem(LEARNING_STORAGE_KEY), bytes);
+  assert.deepEqual(loadLearningState(storage), loaded);
+});
+
+test('A18/A19 Web Locks share a write lane, fallback re-reads storage on sequential deliveries', async (t) => {
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  t.after(() => {
+    if (original) Object.defineProperty(globalThis, 'navigator', original);
+  });
+  let queue = Promise.resolve<unknown>(undefined);
+  const locksUsed: string[] = [];
+  Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { locks: {
+    request(name: string, callback: () => unknown) {
+      locksUsed.push(name);
+      queue = queue.then(callback);
+      return queue;
+    },
+  } } });
+  const storage = new MemoryStorage();
+  const stale = createInitialState();
+  const input = sample(stale);
+  const run = () => withLearnerLock(() => commitLearningObservation(stale, input, storage));
+  assert.deepEqual((await Promise.all([run(), run()])).map((result) => result.status), ['accepted', 'duplicate']);
+  assert.deepEqual(locksUsed, ['seed-learning-state-v1', 'seed-learning-state-v1']);
+  Object.defineProperty(globalThis, 'navigator', { configurable: true, value: {} });
+  assert.equal((await run()).status, 'duplicate');
+  assert.equal(loadLearningState(storage).cards[grammar.itemId!].reps, 1);
+});
+
 test('T19 historical state migration keeps original card, progress, attempts and independent Board/Talk keys', () => {
   const storage = new MemoryStorage();
   const { evidenceVersion: _v, learnerScope: _scope, learningReceipts: _r, historicalIntegrity: _h, ...legacy } = createInitialState();
@@ -470,6 +772,7 @@ test('T23 FSRS-4.5 golden vectors, steps, early/late and elapsed-day boundaries'
   const stillLearning = reviewFsrsCard(learning, 2, afterMidnight);
   assert.equal(stillLearning.reviewPhase, 'learning');
   assert.equal(stillLearning.dueAt, afterMidnight + 600_000);
+  assert.ok(typeof stillLearning.lastElapsedDays === 'number');
   close(stillLearning.lastElapsedDays, 120_000 / MS_PER_DAY);
   assert.equal(reviewFsrsCard(learning, 3, afterMidnight).reviewPhase, 'review');
   assert.equal(reviewFsrsCard({ ...base, lastReviewAt: start }, 3, Date.parse('2026-12-01T17:01:00Z')).lastElapsedDays,

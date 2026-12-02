@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
-const EVIDENCE_DIR = path.join(ROOT, 'docs', 'visual-evidence-en');
+const EVIDENCE_DIR = process.env.SEED_TEST_EVIDENCE_DIR ?? path.join(ROOT, 'docs', 'visual-evidence-en');
 const CHROME_PATH = 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe';
 
 class CdpClient {
@@ -56,9 +56,9 @@ async function evalJs(cdp, expression) {
   return res.result?.value;
 }
 
-async function snap(cdp, filename) {
+async function snap(cdp, filename, directory = EVIDENCE_DIR) {
   const { data } = await cdp.send('Page.captureScreenshot', { format: 'png' });
-  fs.writeFileSync(path.join(EVIDENCE_DIR, filename), Buffer.from(data, 'base64'));
+  fs.writeFileSync(path.join(directory, filename), Buffer.from(data, 'base64'));
 }
 
 async function dragMouseStroke(cdp, points) {
@@ -100,7 +100,7 @@ function ovalArcPts(cx, cy, rx, ry, startAngle, endAngle, steps = 10) {
 
 async function main() {
   fs.mkdirSync(EVIDENCE_DIR, { recursive: true });
-  const baseUrl = 'http://127.0.0.1:4173';
+  const baseUrl = process.env.SEED_TEST_BOARD_ORIGIN || 'http://127.0.0.1:4173';
   const health = await fetch(`${baseUrl}/api/wonder/health`).then((r) => r.json());
   assert.equal(health.ok, true, 'localhost:4173 dev-local-server must be running');
 
@@ -300,6 +300,8 @@ async function main() {
 
     // Draw "go" beside "cat" -> cat cloud must NOT reload!
     const gx = fx + 170;
+    const inkCountBeforeGo = await evalJs(cdp, `window.__WONDER_BOARD_TEST__.getState().board.strokes.length`);
+    const startHit = await evalJs(cdp, `document.elementFromPoint(${gx + 26}, ${fy + 34})?.tagName ?? null`);
     // g
     await dragMouseStroke(cdp, ovalArcPts(gx + 16, fy + 34, 10, 12, 0, Math.PI * 1.9, 8));
     await dragMouseStroke(cdp, [{ x: gx + 28, y: fy + 22 }, { x: gx + 28, y: fy + 56 }, { x: gx + 14, y: fy + 64 }]);
@@ -319,7 +321,9 @@ async function main() {
           const goAnn = active.find(a => a.target_text.toLowerCase() === 'go');
           const catDom = catAnn ? document.querySelector('[data-testid="ann-' + catAnn.annotation_id + '"]') : null;
           return {
-            regions: st.board.regions.map(r => r.recognizedText),
+            regions: st.board.regions.map(r => ({ text: r.recognizedText, status: r.recognitionStatus, language: r.language, alternatives: r.alternativeCandidates })),
+            lastStrokes: st.board.strokes.slice(-3).map(s => s.points.map(({x,y}) => [x,y])),
+            totalStrokes: st.board.strokes.length,
             activeTexts: active.map(a => a.target_text),
             catAnn,
             goAnn,
@@ -332,7 +336,14 @@ async function main() {
     }
     assert.equal(catEverReset, false, 'Completed cloud on freehand "cat" must NEVER reload when drawing "go"');
     assert.equal(catAfterCheck.catAnn.annotation_id, catBefore.ann.annotation_id);
+    console.log('WONDER_ENGLISH_FREEHAND_DIAGNOSTICS', JSON.stringify({
+      regions: catAfterCheck.regions, activeTargets: catAfterCheck.activeTexts,
+      startHit, addedStrokes: catAfterCheck.totalStrokes - inkCountBeforeGo, fixtureStrokePoints: catAfterCheck.lastStrokes,
+    }));
+    assert.equal(catAfterCheck.totalStrokes - inkCountBeforeGo, 3, 'All strokes must reach the board even over annotation text');
+    assert.deepEqual(catAfterCheck.regions.flatMap((region) => region.text.toLowerCase().split(/\s+/)), ['cat', 'go']);
     assert.ok(catAfterCheck.goAnn, 'New freehand "go" must get its own cloud');
+    assert.notEqual(catAfterCheck.goAnn.severity, 'error', 'Independent vocabulary feedback must not mark go as an error');
     await snap(cdp, 'en_freehand_side_by_side_preserved.png');
 
     // -----------------------------------------------------------------------
@@ -380,7 +391,11 @@ async function main() {
   }
 }
 
-main().catch((err) => {
-  console.error(err);
-  process.exit(1);
-});
+export { CdpClient, evalJs, snap, dragMouseStroke, CHROME_PATH };
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main().catch((err) => {
+    console.error(err);
+    process.exit(1);
+  });
+}

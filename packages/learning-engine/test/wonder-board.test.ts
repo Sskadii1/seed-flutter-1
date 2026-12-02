@@ -18,6 +18,7 @@ import {
   generateHandwrittenStrokesForText,
   generateScallopedCloudGeometry,
   generateScallopedCloudSvgPath,
+  pointInPolygon,
   recognizeHandwritingRegions,
   reconcileAnnotationsWithStrokes,
   sliceArrowPathAtProgress,
@@ -98,6 +99,22 @@ test('Group A (A01-A09): Organic cubic-Bezier cloud encloses visual ink with gen
   const arrowPaths = generateCurvedChalkArrowSvgPath(placed.arrow);
   assert.ok(arrowPaths.shaftPath.startsWith('M '));
   assert.ok(arrowPaths.headPath.includes(' L '));
+});
+
+test('B09 compact organic outline clears adjacent words while enclosing long target ink', () => {
+  const target = { minX: 288, minY: 153, maxX: 626, maxY: 247, width: 338, height: 94 };
+  const neighbors = [
+    { minX: 65, minY: 153, maxX: 234, maxY: 245, width: 169, height: 92 },
+    { minX: 675, minY: 153, maxX: 1013, maxY: 247, width: 338, height: 94 },
+  ];
+  const normal = generateScallopedCloudGeometry(target, 45307, neighbors);
+  assert.ok(neighbors.some((box) => boxesIntersect(box, normal.outerBounds, 2)));
+  const compact = generateScallopedCloudGeometry(target, 45307, neighbors, true);
+  assert.ok(neighbors.every((box) => !boxesIntersect(box, compact.outerBounds, 2)));
+  for (const x of [target.minX, target.maxX]) {
+    for (const y of [target.minY, target.maxY]) assert.ok(pointInPolygon(x, y, compact.sampledPoints));
+  }
+  assert.match(compact.pathData, /^M .+ C .+ Z$/);
 });
 
 test('Group B (B01-B09): Arc-length single-stroke cloud & arrow progressive slicing produces open paths until 100%', () => {

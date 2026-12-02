@@ -1,0 +1,117 @@
+{
+  "trace": [
+    {
+      "case": "boards-after-reload",
+      "count": 1,
+      "independentMarkers": 1
+    },
+    {
+      "case": "boards-after-reload",
+      "count": 5,
+      "independentMarkers": 5
+    },
+    {
+      "case": "boards-after-reload",
+      "count": 8,
+      "independentMarkers": 8
+    },
+    {
+      "case": "boards-after-reload",
+      "count": 9,
+      "independentMarkers": 9
+    },
+    {
+      "case": "boards-after-reload",
+      "count": 10,
+      "independentMarkers": 10
+    },
+    {
+      "case": "boards-after-reload",
+      "count": 11,
+      "independentMarkers": 11
+    },
+    {
+      "case": "stroke-after-saved-reload",
+      "waitMs": 0
+    },
+    {
+      "case": "stroke-after-saved-reload",
+      "waitMs": 1000
+    },
+    {
+      "case": "stroke-after-saved-reload",
+      "waitMs": 3000
+    },
+    {
+      "case": "stroke-after-saved-reload",
+      "waitMs": 10000
+    },
+    {
+      "case": "undo-erase",
+      "restoredTarget": true,
+      "unrelatedStrokeUnchanged": true,
+      "redo": true
+    },
+    {
+      "case": "primary-quota-and-retry",
+      "persistedUnchangedOnFailure": true,
+      "memoryRetained": true,
+      "pendingReloadGuarded": true
+    },
+    {
+      "case": "backup-failure-valid-primary",
+      "retained": true
+    },
+    {
+      "case": "stale-other-tab",
+      "firstWriterRetained": true,
+      "secondWriterWarned": true
+    },
+    {
+      "case": "localhost-typed-grammar-and-greeting",
+      "correct": true,
+      "persistedAfterAnnotation": true,
+      "originsIsolated": true,
+      "observedCorrectionMs": 4012,
+      "bundle": "/_expo/static/js/web/index-7c131a82a4f8dd812301ef68b162fa2f.js"
+    },
+    {
+      "case": "unicode-png-download",
+      "bytes": 55621,
+      "source": "NFD",
+      "scope": "visible viewport"
+    },
+    {
+      "case": "lasso-typed-resize-undo",
+      "sourcePreserved": true
+    },
+    {
+      "case": "zoom-and-viewports",
+      "zooms": [
+        45,
+        75,
+        92,
+        100,
+        150,
+        200
+      ],
+      "viewports": 5
+    },
+    {
+      "case": "clear-confirmation",
+      "cancelPreserved": true,
+      "clearedTestBoardOnly": true
+    },
+    {
+      "case": "unsupported-storage-with-backup",
+      "readOnly": true,
+      "originalPreserved": true
+    },
+    {
+      "case": "corrupt-primary-valid-backup",
+      "backupDisplayed": true,
+      "originalPreserved": true
+    }
+  ],
+  "providerPosts": 0
+}

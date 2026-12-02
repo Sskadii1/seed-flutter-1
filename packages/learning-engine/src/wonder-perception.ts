@@ -5,6 +5,7 @@ import {
   WonderLanguage,
   WonderRecognitionDiagnosticEntry,
   WonderRecognitionRegion,
+  WonderRecognitionLanguageMode,
   WonderRecognitionSpan,
   WonderRecognitionStatus,
   WonderStroke,
@@ -26,6 +27,7 @@ import {
 import {
   contrastiveVowelAlternative, decomposeHangulUnit, inspectHangulBranch, inspectStandaloneHangulAxis,
 } from './wonder-hangul';
+import { classifyWonderRegionText, isWonderRegionInRecognitionScope } from './wonder-language';
 
 export type RecognitionProviderKind =
   | 'restricted_local_fallback'
@@ -52,6 +54,7 @@ export interface ProviderRecognitionResult {
   rawTranscription?: string;
   normalizedCandidate?: string;
   uncertainty?: number;
+  uncertainCharacterOffsets?: number[];
   completenessEvidence?: string;
   revision?: number;
   contentType?: WonderVisionContentType;
@@ -155,6 +158,7 @@ function verifyVisionHangul(result: ProviderRecognitionResult, strokes: WonderSt
 export class WonderRecognitionCache {
   private readonly maxEntries: number;
   private readonly store = new Map<string, ProviderRecognitionResult>();
+  private readonly attempted = new Set<string>();
 
   constructor(maxEntries = 64) {
     this.maxEntries = maxEntries;
@@ -181,6 +185,13 @@ export class WonderRecognitionCache {
 
   get size(): number {
     return this.store.size;
+  }
+
+  claimAttempt(key: string): boolean {
+    if (this.attempted.has(key)) return false;
+    if (this.attempted.size >= this.maxEntries * 2) this.attempted.delete(this.attempted.values().next().value!);
+    this.attempted.add(key);
+    return true;
   }
 }
 
@@ -384,6 +395,9 @@ export interface HybridPerceptionParams {
   cloudConsentGranted?: boolean;
   noProviderReason?: string;
   targetLanguage?: WonderTargetLanguage;
+  recognitionLanguageMode?: WonderRecognitionLanguageMode;
+  includeDiagnosticCrops?: boolean;
+  preferLocalWhenVerified?: boolean;
 }
 
 /**
@@ -509,16 +523,20 @@ export async function recognizeWithHybridPipeline(
     cloudConsentGranted = Boolean(visionProvider),
     noProviderReason,
     targetLanguage = 'auto',
+    recognitionLanguageMode,
+    includeDiagnosticCrops = true,
+    preferLocalWhenVerified = false,
   } = params;
 
   const tSeg0 = Date.now();
-  const separateHangulOccurrences = targetLanguage !== 'en';
+  const separateHangulOccurrences = recognitionLanguageMode !== 'en' && targetLanguage !== 'en';
   const segmented = segmentStrokesIntoRegions(strokes, separateHangulOccurrences);
   const segmentationMs = Math.max(0, Date.now() - tSeg0);
 
   const tLocal0 = Date.now();
   const baseRegions = recognizeHandwritingRegions(strokes, boardId, revision, {
     targetLanguage,
+    recognitionLanguageMode,
     separateHangulOccurrences,
   });
   const localRecognitionMs = Math.max(0, Date.now() - tLocal0);
@@ -570,7 +588,7 @@ export async function recognizeWithHybridPipeline(
       requestAttempted: extra?.requestAttempted ?? false,
       cropWidth: extra?.cropTransform?.pixelWidth,
       cropHeight: extra?.cropTransform?.pixelHeight,
-      cropDataUrl: extra?.cropDataUrl,
+      cropDataUrl: includeDiagnosticCrops ? extra?.cropDataUrl : undefined,
       rawTranscription: extra?.rawTranscription ?? reg.recognizedText,
       segmentationSummary: extra?.segmentationSummary,
       completionState: reg.completeness,
@@ -578,7 +596,7 @@ export async function recognizeWithHybridPipeline(
     });
   };
 
-  for (let idx = 0; idx < baseRegions.length; idx++) {
+  const processRegion = async (idx: number) => {
     const base = {
       ...baseRegions[idx],
       recognitionId: JSON.stringify([boardId, [...baseRegions[idx].strokeIds].sort()]),
@@ -587,6 +605,13 @@ export async function recognizeWithHybridPipeline(
     const segSummary = seg
       ? `strokes=${seg.strokes.length}, clusters=${seg.wordClusters.length}, box=${Math.round(base.bbox.width)}x${Math.round(base.bbox.height)}`
       : `strokes=${base.strokeIds.length}, clusters=0, box=${Math.round(base.bbox.width)}x${Math.round(base.bbox.height)}`;
+
+    if (recognitionLanguageMode && !isWonderRegionInRecognitionScope(base, recognitionLanguageMode)) {
+      finalRegions.push(base);
+      pushDiag(base, localRecognitionMs, 'OUTSIDE_RECOGNITION_SCOPE', base.spans.length ? 'VERIFIED_STROKE_CLUSTERS' : 'UNMAPPED',
+        { segmentationSummary: segSummary });
+      return;
+    }
 
     // Preserve previous user_confirmed region if stroke IDs are unchanged
     const existingConfirmed = existingRegions.find(
@@ -608,12 +633,12 @@ export async function recognizeWithHybridPipeline(
       pushDiag(updated, 0, 'USER_CONFIRMED_PRESERVED', 'VERIFIED_STROKE_CLUSTERS', {
         segmentationSummary: segSummary,
       });
-      continue;
+      return;
     }
 
     const isTinySingleStrokeInProgress =
       base.completeness === 'in_progress' &&
-      !forceRecognition &&
+      (!forceRecognition || preferLocalWhenVerified) &&
       (!seg || seg.strokes.length <= 1);
 
     if (
@@ -637,7 +662,7 @@ export async function recognizeWithHybridPipeline(
         base.spans.length > 0 ? 'VERIFIED_STROKE_CLUSTERS' : 'UNMAPPED',
         { segmentationSummary: segSummary }
       );
-      continue;
+      return;
     }
 
     const useVisionPrimary = Boolean(visionProvider && cloudConsentGranted && visionFirst);
@@ -654,15 +679,15 @@ export async function recognizeWithHybridPipeline(
       base.spans.length === seg.wordClusters.length
     ) {
       finalRegions.push(base);
-      pushDiag(base, localRecognitionMs, 'LOCAL_JAMO_COMPOSED', 'VERIFIED_STROKE_CLUSTERS', {
+      pushDiag(base, localRecognitionMs, base.providerId === 'local-freehand-latin' ? 'LOCAL_LATIN_GROUNDED' : 'LOCAL_JAMO_COMPOSED', 'VERIFIED_STROKE_CLUSTERS', {
         segmentationSummary: segSummary,
       });
-      continue;
+      return;
     }
 
     // True freehand_ink handling: check Vision provider when uncertain/partial or forced
     const strokeHash = seg && visionProvider && cloudConsentGranted
-      ? JSON.stringify([base.recognitionId, visionProvider.id, targetLanguage, computeRegionStrokeHash(seg.strokes)])
+      ? JSON.stringify([base.recognitionId, visionProvider.id, recognitionLanguageMode ?? targetLanguage, computeRegionStrokeHash(seg.strokes)])
       : '';
     const cachedRaw = !bypassCache && strokeHash ? cache?.get(strokeHash) : undefined;
 
@@ -716,10 +741,16 @@ export async function recognizeWithHybridPipeline(
         segmentationSummary: segSummary,
         structuralVerification: verification,
       });
-      continue;
+      return;
     }
 
     if (visionProvider && cloudConsentGranted && seg && !signal?.aborted) {
+      if (preferLocalWhenVerified && strokeHash && cache &&
+          !cache.claimAttempt(JSON.stringify([strokeHash, revision, forceRecognition ? 'manual' : 'ambient']))) {
+        finalRegions.push(base);
+        pushDiag(base, 0, 'VISION_ATTEMPT_LIMIT', 'UNMAPPED', { segmentationSummary: segSummary });
+        return;
+      }
       const cropped = cropRenderer ? cropRenderer(seg.strokes, base.bbox) : null;
       try {
         apiCallsMade++;
@@ -824,7 +855,7 @@ export async function recognizeWithHybridPipeline(
                 providerFailureReason: vRes.errorCode || 'PROVIDER_UNAVAILABLE',
               }
             );
-            continue;
+            return;
           }
           const unavailRegion: WonderRecognitionRegion = {
             ...base,
@@ -848,10 +879,29 @@ export async function recognizeWithHybridPipeline(
               providerFailureReason: vRes.errorCode || 'PROVIDER_UNAVAILABLE',
             }
           );
-          continue;
+          return;
         }
 
         const rawResult = vRes;
+        const verbatim = vRes.rawTranscription ?? vRes.recognizedText;
+        const conflict = base.providerId === 'local-freehand-latin' && base.recognitionStatus === 'RECOGNIZED' &&
+          base.confidence >= 0.91 && vRes.status === 'RECOGNIZED' &&
+          verbatim.normalize('NFC') !== base.recognizedText.normalize('NFC');
+        const staleResult = signal?.aborted || (vRes.revision !== undefined && vRes.revision !== revision);
+        const guardReason = staleResult
+          ? 'VISION_STALE_RESULT' : verbatim.normalize('NFC') !== vRes.recognizedText.normalize('NFC')
+            ? 'VISION_VERBATIM_MISMATCH' : vRes.uncertainCharacterOffsets?.length
+              ? 'VISION_UNCERTAIN_CHARACTERS' : conflict ? 'LOCAL_VISION_DISAGREEMENT' : undefined;
+        if (guardReason) {
+          const abstained: WonderRecognitionRegion = { ...base, recognizedText: staleResult ? '' : verbatim, spans: [], characterSpans: [],
+            confidence: Math.min(base.confidence, 0.6), recognitionStatus: 'AMBIGUOUS', completeness: 'low_confidence',
+            providerId: vRes.providerId, alternativeCandidates: staleResult ? [] : [...new Set([base.recognizedText, verbatim,
+              vRes.recognizedText, ...vRes.alternatives].filter(Boolean))].slice(0, 6) };
+          finalRegions.push(abstained);
+          pushDiag(abstained, vRes.latencyMs, guardReason, 'UNMAPPED', { requestAttempted: true,
+            cropTransform: cropped?.cropTransform, cropDataUrl: cropped?.imageDataUrl, segmentationSummary: segSummary });
+          return;
+        }
         const verified = verifyVisionHangul(vRes, seg.strokes);
         vRes = verified.result;
         const validated: WonderVisionRecognitionResponse | null =
@@ -886,7 +936,7 @@ export async function recognizeWithHybridPipeline(
             segmentationSummary: segSummary,
             providerFailureReason: 'SCHEMA_VALIDATION_REJECTED',
           });
-          continue;
+          return;
         }
 
         if (strokeHash) cache?.set(strokeHash, rawResult);
@@ -946,7 +996,7 @@ export async function recognizeWithHybridPipeline(
             structuralVerification: verified.verification,
           }
         );
-        continue;
+        return;
       } catch {
         const failRegion: WonderRecognitionRegion = {
           ...base,
@@ -964,12 +1014,12 @@ export async function recognizeWithHybridPipeline(
           segmentationSummary: segSummary,
           providerFailureReason: 'NETWORK_OR_ABORT',
         });
-        continue;
+        return;
       }
     }
 
     // No cloud vision provider active for freehand ink: keep base honest and surface exact crop + blocker
-    const croppedBlocked = seg && cropRenderer ? cropRenderer(seg.strokes, base.bbox) : null;
+    const croppedBlocked = includeDiagnosticCrops && seg && cropRenderer ? cropRenderer(seg.strokes, base.bbox) : null;
     const honestRegion: WonderRecognitionRegion = {
       ...base,
     };
@@ -998,12 +1048,26 @@ export async function recognizeWithHybridPipeline(
         providerFailureReason: honestRegion.recognitionStatus === 'RECOGNIZED' ? undefined : blockReason,
       }
     );
-  }
+  };
 
+  // Each region owns its recognition result. Bound simultaneous crops and restore board order before publishing.
+  for (let start = 0; start < baseRegions.length; start += 3) {
+    await Promise.all(baseRegions.slice(start, start + 3).map((_, offset) => processRegion(start + offset)));
+  }
+  const regionOrder = new Map(baseRegions.map((region, index) => [region.regionId, index]));
+  const byOrder = (a: { regionId: string }, b: { regionId: string }) =>
+    (regionOrder.get(a.regionId) ?? 0) - (regionOrder.get(b.regionId) ?? 0);
+  finalRegions.sort(byOrder);
+  diagnostics.sort(byOrder);
+
+  const classifiedRegions = finalRegions.map((region) => {
+    if (!region.recognizedText || region.provenance === 'typed_vector') return region;
+    return { ...region, ...classifyWonderRegionText(region.recognizedText) };
+  });
   return {
-    regions: finalRegions,
+    regions: classifiedRegions,
     diagnostics,
-    observationWindows: buildAdaptiveObservationWindows(finalRegions, existingRegions),
+    observationWindows: buildAdaptiveObservationWindows(classifiedRegions, existingRegions),
     segmentationMs,
     localRecognitionMs,
     cloudRecognitionMs: apiCallsMade > 0 ? Math.max(0, Date.now() - tCloud0) : 0,

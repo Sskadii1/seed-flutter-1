@@ -1,0 +1,15 @@
+# Sound Lab · Nghe phân biệt 어 và 오
+
+Learn và điểm vào Sound Lab ở Talk dùng cùng Lesson Player. Review lấy task chính xác từ thẻ `p-vowel-eo-o::listening-discrimination`. Bài giới thiệu phát mẫu gắn với chữ. Phần tự chọn phát một mẫu trung tính và mở lựa chọn sau sự kiện phát xong. Phản hồi hẹp theo cặp mục tiêu, có tự sửa sau gợi ý. Khóa FSRS và receipt dùng đường chuẩn của Learn/Review. Thẻ quay lại cùng mẫu. [Mã bài tập](../../apps/mobile/src/components/ExerciseView.tsx) · [Registry](../../content/beginner-journey.json)
+
+## Stimuli và provenance
+
+- Bốn tệp WAV PCM mono trong `apps/mobile/public/seed-audio`, tương ứng 어, 오, 으 và 우. Hai mẫu đầu thuộc cặp Sound Lab. Bốn mẫu dùng trong bài giới thiệu Unit 0. Mỗi mẫu có ID, chữ Hàn, target, hash SHA-256 và concept. Scope `training`. Phần metadata chung chỉ một giọng tổng hợp eSpeak NG `ko` ở tốc độ 145, qua `espeakng-loader 0.2.4`. Sinh cục bộ từ từng âm tiết. Quyền `ORIGINAL_SEED` áp dụng cho output tạo trong SEED. [Voice ko](https://github.com/espeak-ng/espeak-ng/blob/master/espeak-ng-data/lang/ko) · [Mã nguồn và giấy phép engine](https://github.com/espeak-ng/espeak-ng/blob/master/COPYING)
+- Kiểm RIFF/WAVE, hash, PCM có tín hiệu, chuỗi IPA engine và khả năng phát hết trong browser. Phiên bản `PILOT_PLAYBACK_ONLY`, chờ người duyệt đối chiếu target, độ tự nhiên, độ dễ phân biệt, âm lượng, khoảng lặng, độ nghe rõ trên loa và tai nghe. Các bài cũ ngoài corpus có thể dùng voice Hàn cục bộ nếu thiết bị hỗ trợ. Pitch và tốc độ là thông số giọng tổng hợp.
+- Khi có corpus được phép, mỗi bản ghi cần nguồn và quyền riêng theo tệp, người nói giả danh, dialect/register, ngữ cảnh âm vị, tốc độ và split. Khóa cùng người nói, từ và bản thu khỏi các tập kiểm held-out tương ứng. Chuẩn đối chiếu phát âm cần âm học và reviewer. Transcript hoặc độ tự nhiên của Gemini thuộc luồng khác.
+
+## Căn cứ và giả thuyết
+
+- Hwang đánh giá tri giác phụ âm đầu ở 105 người Việt học tiếng Hàn qua năm phiên, dùng cặp âm từ người bản địa và nhóm so sánh chỉ làm pre/post. Mục tiêu và đối tượng hẹp của thí nghiệm cần được giữ khi diễn giải. R29 so thiết kế đối chiếu âm và thực hành theo bối cảnh. R30 ghi khác biệt lỗi nối âm theo loại nhiệm vụ. Câu hỏi âm trước chữ và việc chuyển lại vào giao tiếp là các giả thuyết thiết kế của SEED. [Hwang 2023](https://www.eksss.org/archive/view_article?pid=pss-15-4-17) · [Ma trận R28–R33](../research/SEED_EVIDENCE_MATRIX.md)
+- Tổng hợp HVPT về tri giác gồm 79 nghiên cứu, với estimand giữa nhóm và trong nhóm riêng. Tách kết quả trên âm đã tập, tổng quát sang từ/người nói mới, và lưu giữ qua thời gian. Tổng hợp về production có kết quả khác và giới hạn retention riêng. Pilot hiện đo một lựa chọn nghe trên giọng tổng hợp duy nhất. [Uchihara, Karas & Thomson 2025](https://doi.org/10.1017/S0272263125100879) · [Uchihara et al. về production](https://doi.org/10.1017/S0142716424000195)
+- Nhận ra âm, phân biệt âm, nghe hiểu ý, sản xuất lời nói và chấm âm học giữ scope khác nhau. Hạ tầng Azure Speech có điều kiện nguồn âm, tính năng locale và quyền phiên trước khi thử. [Kiểm tra ko-KR và quy trình mic](../research/SEED_PHASE3_LIVE_VOICE_REPORT.md)

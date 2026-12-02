@@ -6,7 +6,8 @@ import {
   type MasteryStage,
 } from '@seed/schema';
 import { computeBktStep, predictSuccessProbability } from './adaptive-ai';
-import { CONCEPTS, LESSON_RUBRIC_VERSION, TASKS } from './concept-catalogue';
+import { CONCEPTS, getCurriculumTask, LESSON_RUBRIC_VERSION, TASKS } from './concept-catalogue';
+import { getAdaptivePractice, getCurriculumTransfer } from './curriculum';
 
 export const LEARNING_POLICY_VERSION = 'seed-evidence-v1';
 export const EVIDENCE_MODEL_VERSION = 'seed-bkt-no-forgetting-elo-logistic-v1';
@@ -41,22 +42,30 @@ export const LEARNING_OUTCOME_POLICY = {
 
 export function learningEligibility(input: LearningObservation) {
   const o = LearningObservationSchema.parse(input);
-  const task = o.taskId ? TASKS.get(o.taskId) : undefined;
+  const task = o.taskId ? getCurriculumTask(o.taskId) : undefined;
+  const practice = o.taskId ? getAdaptivePractice(o.taskId, true) : undefined;
   const activity = o.source === 'learn' || o.source === 'review';
   const matchedTask = task && task.conceptId === o.conceptId && task.skill === o.skill &&
     task.assessment === o.assessment && task.evidenceEligible;
   const curriculum = activity && matchedTask && o.provenance === 'curriculum-rubric' &&
-    o.rubricVersion === LESSON_RUBRIC_VERSION && o.recognition === 'not_applicable';
+    (o.rubricVersion === practice?.rubricVersion || (o.rubricVersion === LESSON_RUBRIC_VERSION && TASKS.has(o.taskId!))) &&
+    o.recognition === 'not_applicable';
   const externalProduction = !activity && o.assessment === 'production' &&
     o.rubricVersion === VERIFIED_PRODUCTION_RUBRIC && o.recognition === 'verified' &&
     ((o.source === 'board' && o.skill === 'written-production' && o.provenance === 'verified-ink') ||
       (o.source === 'talk' && o.skill === 'spoken-production' && o.provenance === 'verified-acoustic'));
+  const transfer = getCurriculumTransfer(o.taskId);
+  const curatedTransfer = transfer && o.source === 'learn' &&
+    o.assessment === 'transfer' && o.novelTask && o.rubricVersion === transfer.transfer.rubricVersion &&
+    o.conceptId === transfer.conceptId && o.skill === transfer.skill && o.itemId === null &&
+    o.recallRating === null && o.provenance === 'curriculum-rubric' && o.recognition === 'not_applicable' &&
+    (o.outcome === 'TRANSFER_SUCCESS' || o.outcome === 'INDEPENDENT_ERROR');
   const history = o.finality === 'final' && o.consent === 'local-learning-metadata';
   const independent = LEARNING_OUTCOME_POLICY[o.outcome].independent && history &&
     o.policyVersion === LEARNING_POLICY_VERSION && o.assistance === 'none' && o.targetVerified &&
     Boolean(o.conceptId && CONCEPTS.has(o.conceptId) && o.skill) &&
-    Boolean(curriculum || externalProduction) &&
-    (o.outcome !== 'TRANSFER_SUCCESS' || (o.novelTask && o.assessment === 'transfer' && !task));
+    Boolean(curriculum || externalProduction || curatedTransfer) &&
+    (o.outcome !== 'TRANSFER_SUCCESS' || curatedTransfer);
   const correct = independent ? positive.has(o.outcome) : null;
   const item = task?.itemId;
   const rating = o.recallRating;
@@ -78,7 +87,7 @@ export function projectVerifiedProfile(profile: AdaptiveAiProfile, o: LearningOb
   if (!eligibility.bkt || !o.conceptId || !o.skill || eligibility.correct === null) return profile;
   const skillKey = JSON.stringify([o.conceptId, o.skill]);
   const state = profile.evidenceSkills?.[skillKey];
-  const task = o.taskId ? TASKS.get(o.taskId) : undefined;
+  const task = o.taskId ? getCurriculumTask(o.taskId) : undefined;
   const attempts = state?.attempts ?? 0;
   const currentElo = profile.evidenceElo?.[o.skill];
   const eloAllowed = eligibility.elo && task && (!currentElo || currentElo.lastObservedAt <= o.occurredAt);

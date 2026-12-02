@@ -1,0 +1,1369 @@
+{
+  "source": {
+    "rights": "ORIGINAL_SEED",
+    "status": "NEEDS_LINGUISTIC_REVIEW",
+    "origin": "seed-phase2.5",
+    "version": "seed-curriculum-pilot-v1"
+  },
+  "practices": [
+    {
+      "taskId": "u1-l1-ex2",
+      "lessonId": "u1-l1",
+      "conceptId": "g-topic-eun-neun",
+      "skill": "grammar-recognition",
+      "rubricVersion": "seed-curriculum-rubric-v1",
+      "titleVi": "Dùng 은 và 는",
+      "objectiveVi": "Chọn biến thể của trợ từ chủ đề sau danh từ đã cho.",
+      "inputLabel": "Nhập trợ từ",
+      "source": {
+        "rights": "ORIGINAL_SEED",
+        "status": "PUBLISHED",
+        "origin": "seed-phase2-baseline",
+        "version": "seed-topic-v1"
+      },
+      "training": {
+        "promptVi": "Điền trợ từ chủ đề đúng vào chỗ trống: 저___ 학생이에요.",
+        "answers": [
+          "는"
+        ],
+        "explanationVi": "저 kết thúc bằng nguyên âm ㅓ, không có phụ âm cuối nên đi với 는 → 저는 학생이에요."
+      },
+      "retry": {
+        "promptVi": "Nói về người giáo viên này. Điền trợ từ chủ đề: 선생님___ 일찍 와요.",
+        "answers": [
+          "은"
+        ],
+        "explanationVi": "선생님 có phụ âm cuối nên dùng 선생님은."
+      },
+      "transfer": {
+        "id": "pilot-u1-topic-transfer-today",
+        "rubricVersion": "seed-topic-transfer-v1",
+        "promptVi": "Bạn đối chiếu lịch hôm nay với hôm qua. Điền trợ từ chủ đề: 오늘___ 수업이 있어요. (오늘: hôm nay)",
+        "answers": [
+          "은"
+        ],
+        "explanationVi": "오늘 có phụ âm cuối nên dùng 오늘은."
+      },
+      "cues": {
+        "goal": "Đọc lại chữ 저 rồi thử tự sửa.",
+        "rule": "Nhìn chữ 저. Chữ này có phụ âm cuối (patchim) ở dưới không?",
+        "contrast": "So sánh 이름은 và 바다는. Phần cuối của 이름 khác 바다 ở đâu?"
+      },
+      "grammar": {
+        "form": "은/는",
+        "meaningVi": "Trợ từ chủ đề",
+        "functionVi": "Đánh dấu điều đang nói đến hoặc tạo đối chiếu theo ngữ cảnh.",
+        "selectionVi": "Sau âm cuối phụ âm dùng 은. Sau nguyên âm dùng 는.",
+        "constraintsVi": "Nối trợ từ ngay sau thành phần được đánh dấu.",
+        "alternativesVi": "이/가 có thể đánh dấu chủ ngữ, tùy thông tin đã biết và mục đích phát ngôn.",
+        "registerVi": "Dùng trong nhiều mức lịch sự.",
+        "scopeVi": "Điền biến thể khi topic đã được chỉ định.",
+        "prerequisites": [],
+        "contrasts": [
+          "g-topic-vs-subject"
+        ],
+        "examples": [
+          {
+            "ko": "이름은",
+            "vi": "이름 có phụ âm cuối."
+          },
+          {
+            "ko": "바다는",
+            "vi": "바다 kết thúc bằng nguyên âm."
+          }
+        ]
+      },
+      "missionVi": "Giới thiệu một người, rồi nói một điểm khác về người đó."
+    },
+    {
+      "taskId": "u1-l3-ex1",
+      "lessonId": "u1-l3",
+      "conceptId": "g-copula-ieyo-yeyo",
+      "skill": "grammar-recognition",
+      "rubricVersion": "seed-u1-copula-form-v1",
+      "titleVi": "Luyện 이에요/예요",
+      "objectiveVi": "Hoàn thành vị ngữ danh từ lịch sự trong một câu giới thiệu.",
+      "inputLabel": "Nhập đuôi câu",
+      "source": {
+        "rights": "ORIGINAL_SEED",
+        "status": "NEEDS_LINGUISTIC_REVIEW",
+        "origin": "seed-phase2.5",
+        "version": "seed-copula-draft-v1"
+      },
+      "training": {
+        "promptVi": "Giới thiệu nghề nghiệp. Dùng đuôi rút gọn nếu có: 저는 간호사___. (간호사: điều dưỡng)",
+        "answers": [
+          "예요"
+        ],
+        "explanationVi": "간호사 kết thúc bằng nguyên âm nên nối với 예요."
+      },
+      "retry": {
+        "promptVi": "Điền phần còn thiếu: 제 동생은 선생님___. (동생: em)",
+        "answers": [
+          "이에요"
+        ],
+        "explanationVi": "선생님 có phụ âm cuối ㅁ nên nối với 이에요."
+      },
+      "transfer": {
+        "id": "pilot-u1-copula-transfer-class",
+        "rubricVersion": "seed-u1-copula-transfer-v1",
+        "promptVi": "Giới thiệu vai trò cho người mới. Điền phần còn thiếu: 이분은 반장___. (반장: lớp trưởng)",
+        "answers": [
+          "이에요"
+        ],
+        "explanationVi": "반장 có phụ âm cuối ㅇ nên dùng 반장이에요."
+      },
+      "cues": {
+        "goal": "Xem lại danh từ trước chỗ trống.",
+        "component": "Kiểm tra âm tiết cuối 사. Có phụ âm nằm ở dưới không?",
+        "rule": "Danh từ có phụ âm cuối đi với 이에요; sau nguyên âm dùng 예요.",
+        "contrast": "So sánh 학생이에요 với 의사예요. Vì sao phần nối thay đổi?"
+      },
+      "grammar": {
+        "form": "이에요/예요",
+        "meaningVi": "Là",
+        "functionVi": "Nêu danh tính hoặc hỏi xác nhận trong hội thoại lịch sự.",
+        "selectionVi": "Danh từ có phụ âm cuối đi với 이에요, còn danh từ kết thúc bằng nguyên âm đi với 예요.",
+        "constraintsVi": "Nối ngay sau danh từ. Câu hỏi có thể giữ hình thức và đổi ngữ điệu.",
+        "alternativesVi": "Phủ định danh từ dùng 아니에요. Dạng trang trọng hơn dùng 입니다.",
+        "registerVi": "해요체, lịch sự thông dụng.",
+        "scopeVi": "Chỉ chấm biến thể trong câu đã cho, không chấm ngữ điệu hoặc đầy đủ chức năng vị ngữ.",
+        "prerequisites": [],
+        "contrasts": [
+          "g-copula-negative"
+        ],
+        "examples": [
+          {
+            "ko": "학생이에요.",
+            "vi": "Là học sinh."
+          },
+          {
+            "ko": "의사예요.",
+            "vi": "Là bác sĩ."
+          }
+        ]
+      },
+      "missionVi": "Giới thiệu nghề nghiệp của hai người bằng đuôi câu lịch sự."
+    },
+    {
+      "taskId": "pilot-u1-negative-form",
+      "lessonId": "pilot-u1-negation",
+      "conceptId": "g-copula-negative",
+      "skill": "grammar-recognition",
+      "itemId": "g-copula-negative::grammar-recognition",
+      "rubricVersion": "seed-u1-negation-form-v1",
+      "titleVi": "Luyện 이/가 아니에요",
+      "objectiveVi": "Phủ định danh tính hoặc nghề nghiệp trong một lượt thoại lịch sự.",
+      "inputLabel": "Nhập phần phủ định",
+      "source": {
+        "rights": "ORIGINAL_SEED",
+        "status": "NEEDS_LINGUISTIC_REVIEW",
+        "origin": "seed-phase2.5",
+        "version": "seed-negation-draft-v1"
+      },
+      "training": {
+        "promptVi": "Sửa một nhầm lẫn về nghề nghiệp. Điền cả phần phủ định: 저는 배우___. (배우: diễn viên)",
+        "answers": [
+          "가 아니에요",
+          "가 아녜요"
+        ],
+        "explanationVi": "배우 không có phụ âm cuối nên dùng 배우가 아니에요. Viết cách 아니에요 khỏi danh từ kèm trợ từ."
+      },
+      "retry": {
+        "promptVi": "Phủ định vai trò. Điền phần còn thiếu: 제 동생은 직원___. (직원: nhân viên)",
+        "answers": [
+          "이 아니에요",
+          "이 아녜요"
+        ],
+        "explanationVi": "직원 kết thúc bằng ㄴ nên dùng 직원이 아니에요."
+      },
+      "transfer": {
+        "id": "pilot-u1-negative-transfer",
+        "rubricVersion": "seed-u1-negation-transfer-v1",
+        "promptVi": "Bác bỏ lời giới thiệu nhầm. Viết câu phủ định ‘(Tôi) không phải là sinh viên’ với 대학생 và giữ trợ từ 이/가.",
+        "answers": [
+          "저는 대학생이 아니에요",
+          "대학생이 아니에요",
+          "저는 대학생이 아녜요",
+          "대학생이 아녜요"
+        ],
+        "explanationVi": "대학생 có phụ âm cuối ㅇ nên dùng 대학생이 아니에요. Có thể lược 저는 khi danh tính người nói đã rõ."
+      },
+      "cues": {
+        "goal": "Xác định danh từ cần phủ định rồi xem lại âm cuối.",
+        "component": "Âm tiết 우 không có phụ âm cuối. Chọn trợ từ theo điều đó.",
+        "rule": "Danh từ có phụ âm cuối nhận 이, danh từ kết thúc bằng nguyên âm nhận 가. Sau đó viết cách 아니에요.",
+        "contrast": "So sánh 학생이 아니에요 với 의사가 아니에요 để tìm phần thay đổi."
+      },
+      "grammar": {
+        "form": "이/가 아니에요",
+        "meaningVi": "Không phải là",
+        "functionVi": "Đính chính danh tính hoặc phân loại.",
+        "selectionVi": "Dùng 이 sau phụ âm, 가 sau nguyên âm. Giữ nguyên 아니에요.",
+        "constraintsVi": "Rubric này yêu cầu dạng có trợ từ. 아니에요 đứng cách danh từ có trợ từ.",
+        "alternativesVi": "Có thể lược trợ từ trong một số lượt nói tự nhiên. Dạng trang trọng là 아닙니다.",
+        "registerVi": "해요체, lịch sự thông dụng.",
+        "scopeVi": "Chỉ chấm vị ngữ danh từ phủ định và chọn trợ từ trong ngữ cảnh đã cho.",
+        "prerequisites": [
+          "g-copula-ieyo-yeyo"
+        ],
+        "contrasts": [
+          "g-copula-ieyo-yeyo"
+        ],
+        "examples": [
+          {
+            "ko": "학생이 아니에요.",
+            "vi": "Không phải là học sinh."
+          },
+          {
+            "ko": "의사가 아니에요.",
+            "vi": "Không phải là bác sĩ."
+          }
+        ]
+      },
+      "missionVi": "Đính chính một nghề nghiệp rồi nói nghề nghiệp thực của người đó."
+    },
+    {
+      "taskId": "pilot-u2-classroom-object",
+      "lessonId": "pilot-u2-classroom",
+      "conceptId": "g-pointing-object",
+      "skill": "contextual-interpretation",
+      "itemId": "g-pointing-object::contextual-interpretation",
+      "rubricVersion": "seed-u2-pointing-v1",
+      "titleVi": "Luyện chỉ đồ vật",
+      "objectiveVi": "Chỉ đồ vật theo khoảng cách và gọi tên nó trong lớp.",
+      "inputLabel": "Nhập từ chỉ đồ vật",
+      "source": {
+        "rights": "ORIGINAL_SEED",
+        "status": "NEEDS_LINGUISTIC_REVIEW",
+        "origin": "seed-phase2.5",
+        "version": "seed-classroom-draft-v1"
+      },
+      "training": {
+        "promptVi": "Cây bút chì ở ngay cạnh bạn, người đang nói. Điền từ chỉ vật dạng rút gọn: ___ 연필이에요.",
+        "answers": [
+          "이거"
+        ],
+        "explanationVi": "Vật gần người nói nên dùng 이거."
+      },
+      "retry": {
+        "promptVi": "Chiếc cặp gần người nghe và xa bạn. Điền từ chỉ vật dạng rút gọn: ___ 가방이에요.",
+        "answers": [
+          "그거"
+        ],
+        "explanationVi": "Vật gần người nghe trong ngữ cảnh này nên dùng 그거."
+      },
+      "transfer": {
+        "id": "pilot-u2-pointing-transfer-clock",
+        "rubricVersion": "seed-u2-pointing-transfer-v1",
+        "promptVi": "Đồng hồ ở góc xa cả hai người. Điền từ chỉ vật dạng rút gọn: ___ 시계예요.",
+        "answers": [
+          "저거"
+        ],
+        "explanationVi": "Vật ở xa cả người nói lẫn người nghe trong ngữ cảnh nhìn thấy được nên dùng 저거."
+      },
+      "cues": {
+        "goal": "Xác định đồ vật ở gần ai.",
+        "component": "Cây bút ở phía người đang nói.",
+        "rule": "이거 chỉ vật gần người nói, 그거 gần người nghe, 저거 ở xa cả hai trong ba ngữ cảnh đang luyện.",
+        "contrast": "Đổi vị trí một quyển sách từ cạnh bạn sang cạnh bạn học. So sánh 이거 và 그거."
+      },
+      "grammar": {
+        "form": "이거/그거/저거",
+        "meaningVi": "Cái này, cái đó, cái kia",
+        "functionVi": "Chỉ và gọi tên vật cùng nhìn thấy.",
+        "selectionVi": "Chọn theo vị trí tương đối trong ngữ cảnh bài.",
+        "constraintsVi": "Câu ghi rõ người nói, người nghe và vị trí nhìn thấy. Ghép 이/그/저 với danh từ là cấu trúc riêng.",
+        "alternativesVi": "이것/그것/저것 là dạng không rút gọn. 그 cũng có thể hồi chỉ trong discourse ngoài rubric này.",
+        "registerVi": "Dạng rút gọn thường dùng trong lời nói.",
+        "scopeVi": "Chỉ chấm lựa chọn từ chỉ vật theo vị trí được cung cấp.",
+        "prerequisites": [
+          "g-copula-ieyo-yeyo"
+        ],
+        "contrasts": [],
+        "examples": [
+          {
+            "ko": "이거 의자예요.",
+            "vi": "Cái này là ghế."
+          },
+          {
+            "ko": "저거 책상이에요.",
+            "vi": "Cái kia là bàn."
+          }
+        ]
+      },
+      "missionVi": "Chỉ một vật gần bạn và một vật xa, gọi tên từng vật rồi hỏi bạn học một câu."
+    },
+    {
+      "taskId": "pilot-u2-object-question-form",
+      "lessonId": "pilot-u2-object-question",
+      "conceptId": "g-object-question",
+      "skill": "contextual-interpretation",
+      "itemId": "g-object-question::contextual-interpretation",
+      "rubricVersion": "seed-u2-object-question-v1",
+      "titleVi": "Hỏi tên đồ vật",
+      "objectiveVi": "Hỏi một vật là gì bằng câu lịch sự.",
+      "inputLabel": "Nhập phần cần trả lời",
+      "source": {
+        "rights": "ORIGINAL_SEED",
+        "status": "NEEDS_LINGUISTIC_REVIEW",
+        "origin": "seed-phase3",
+        "version": "seed-u2-object-question-draft-v1"
+      },
+      "training": {
+        "promptVi": "Cầm vật cạnh mình. Hoàn thành câu hỏi 이건 ___.",
+        "answers": [
+          "뭐예요",
+          "무엇이에요"
+        ],
+        "explanationVi": "뭐예요? là dạng rút gọn thường dùng."
+      },
+      "retry": {
+        "promptVi": "Hỏi gì ở cạnh người nghe. 그건 ___.",
+        "answers": [
+          "뭐예요",
+          "무엇이에요"
+        ],
+        "explanationVi": "Phần để hỏi tên vật giữ nguyên."
+      },
+      "transfer": {
+        "promptVi": "Hỏi về đồ vật xa cả hai. Viết cả câu bắt đầu bằng 저건.",
+        "answers": [
+          "저건 뭐예요",
+          "저건 무엇이에요"
+        ],
+        "explanationVi": "저건 đặt đối tượng được hỏi ở xa cả hai.",
+        "id": "pilot-u2-object-question-transfer",
+        "rubricVersion": "seed-u2-object-question-transfer-v1"
+      },
+      "cues": {
+        "goal": "Hỏi một vật là gì bằng câu lịch sự.",
+        "rule": "Dùng 뭐예요? để hỏi tên một đồ vật chưa biết.",
+        "contrast": "이건 뭐예요? Cái này là gì? 그건 연필이에요. Cái đó là bút chì."
+      },
+      "grammar": {
+        "form": "뭐예요?",
+        "meaningVi": "Hỏi tên đồ vật",
+        "functionVi": "Hỏi một vật là gì bằng câu lịch sự.",
+        "selectionVi": "Dùng 뭐예요? để hỏi tên một đồ vật chưa biết.",
+        "constraintsVi": "Đọc bối cảnh và làm đúng phạm vi câu hỏi.",
+        "alternativesVi": "Ưu tiên câu lịch sự. Các đáp án được chấm liệt kê trong từng mục.",
+        "registerVi": "해요체, lịch sự thông dụng.",
+        "scopeVi": "Chấm phần được yêu cầu trong ngữ cảnh cho trước.",
+        "prerequisites": [
+          "g-pointing-object"
+        ],
+        "contrasts": [],
+        "examples": [
+          {
+            "ko": "이건 뭐예요?",
+            "vi": "Cái này là gì?"
+          },
+          {
+            "ko": "그건 연필이에요.",
+            "vi": "Cái đó là bút chì."
+          }
+        ]
+      },
+      "missionVi": "Chọn một vật, hỏi tên rồi đổi lượt với bạn."
+    },
+    {
+      "taskId": "pilot-u2-object-determiner-form",
+      "lessonId": "pilot-u2-object-determiner",
+      "conceptId": "g-object-determiner",
+      "skill": "contextual-interpretation",
+      "itemId": "g-object-determiner::contextual-interpretation",
+      "rubricVersion": "seed-u2-object-determiner-v1",
+      "titleVi": "Nói cái nào",
+      "objectiveVi": "Chọn 이, 그 hoặc 저 trước danh từ khi cùng nhìn một vật.",
+      "inputLabel": "Nhập phần cần trả lời",
+      "source": {
+        "rights": "ORIGINAL_SEED",
+        "status": "NEEDS_LINGUISTIC_REVIEW",
+        "origin": "seed-phase3",
+        "version": "seed-u2-object-determiner-draft-v1"
+      },
+      "training": {
+        "promptVi": "Bút chì cạnh bạn. Điền đúng một chữ: ___ 연필이에요.",
+        "answers": [
+          "이"
+        ],
+        "explanationVi": "이 đứng trước danh từ 연필."
+      },
+      "retry": {
+        "promptVi": "Sách nằm sát người nghe. Điền một chữ: ___ 책이에요.",
+        "answers": [
+          "그"
+        ],
+        "explanationVi": "그 chỉ vật ở phía người nghe trong tình huống này."
+      },
+      "transfer": {
+        "promptVi": "Ghế ở góc xa cả hai. Điền một chữ: ___ 의자예요.",
+        "answers": [
+          "저"
+        ],
+        "explanationVi": "저 dùng với vật xa cả hai trong ngữ cảnh này.",
+        "id": "pilot-u2-object-determiner-transfer",
+        "rubricVersion": "seed-u2-object-determiner-transfer-v1"
+      },
+      "cues": {
+        "goal": "Chọn 이, 그 hoặc 저 trước danh từ khi cùng nhìn một vật.",
+        "rule": "Đặt 이 trước danh từ chỉ vật gần mình, 그 cho vật gần người nghe, 저 cho vật xa cả hai trong cảnh đã nêu.",
+        "contrast": "이 책이에요. Là quyển sách này. 저 시계예요. Là chiếc đồng hồ kia."
+      },
+      "grammar": {
+        "form": "이/그/저 + danh từ",
+        "meaningVi": "Nói cái nào",
+        "functionVi": "Chọn 이, 그 hoặc 저 trước danh từ khi cùng nhìn một vật.",
+        "selectionVi": "Đặt 이 trước danh từ chỉ vật gần mình, 그 cho vật gần người nghe, 저 cho vật xa cả hai trong cảnh đã nêu.",
+        "constraintsVi": "Đọc bối cảnh và làm đúng phạm vi câu hỏi.",
+        "alternativesVi": "Ưu tiên câu lịch sự. Các đáp án được chấm liệt kê trong từng mục.",
+        "registerVi": "해요체, lịch sự thông dụng.",
+        "scopeVi": "Chấm phần được yêu cầu trong ngữ cảnh cho trước.",
+        "prerequisites": [
+          "g-pointing-object"
+        ],
+        "contrasts": [],
+        "examples": [
+          {
+            "ko": "이 책이에요.",
+            "vi": "Là quyển sách này."
+          },
+          {
+            "ko": "저 시계예요.",
+            "vi": "Là chiếc đồng hồ kia."
+          }
+        ]
+      },
+      "missionVi": "Chọn hai đồ vật ở hai khoảng cách rồi chỉ và gọi tên từng vật."
+    },
+    {
+      "taskId": "pilot-u2-object-owner-form",
+      "lessonId": "pilot-u2-object-owner",
+      "conceptId": "g-noun-possessor",
+      "skill": "contextual-interpretation",
+      "itemId": "g-noun-possessor::contextual-interpretation",
+      "rubricVersion": "seed-u2-object-owner-v1",
+      "titleVi": "Nói đồ vật của ai",
+      "objectiveVi": "Đặt người sở hữu trước tên đồ vật.",
+      "inputLabel": "Nhập phần cần trả lời",
+      "source": {
+        "rights": "ORIGINAL_SEED",
+        "status": "NEEDS_LINGUISTIC_REVIEW",
+        "origin": "seed-phase3",
+        "version": "seed-u2-object-owner-draft-v1"
+      },
+      "training": {
+        "promptVi": "Cặp của Minseo. Điền một trợ từ: 민서___ 가방이에요.",
+        "answers": [
+          "의"
+        ],
+        "explanationVi": "의 nối 민서 với 가방 theo quan hệ sở hữu."
+      },
+      "retry": {
+        "promptVi": "Sách của Yuna. Điền một trợ từ: 유나___ 책이에요.",
+        "answers": [
+          "의"
+        ],
+        "explanationVi": "의 được viết liền với tên người sở hữu."
+      },
+      "transfer": {
+        "promptVi": "Viết “Là bút chì của Seojun” với 서준 và bắt buộc dùng 의.",
+        "answers": [
+          "서준의 연필이에요"
+        ],
+        "explanationVi": "Viết 서준의 liền nhau và cách với 연필.",
+        "id": "pilot-u2-object-owner-transfer",
+        "rubricVersion": "seed-u2-object-owner-transfer-v1"
+      },
+      "cues": {
+        "goal": "Đặt người sở hữu trước tên đồ vật.",
+        "rule": "Đặt 의 ngay sau người sở hữu, rồi viết cách trước tên đồ vật khi bài yêu cầu đánh dấu sở hữu.",
+        "contrast": "민서의 책이에요. Là sách của Minseo. 유나의 가방이에요. Là cặp của Yuna."
+      },
+      "grammar": {
+        "form": "N의 N",
+        "meaningVi": "Nói đồ vật của ai",
+        "functionVi": "Đặt người sở hữu trước tên đồ vật.",
+        "selectionVi": "Đặt 의 ngay sau người sở hữu, rồi viết cách trước tên đồ vật khi bài yêu cầu đánh dấu sở hữu.",
+        "constraintsVi": "Đọc bối cảnh và làm đúng phạm vi câu hỏi.",
+        "alternativesVi": "Ưu tiên câu lịch sự. Các đáp án được chấm liệt kê trong từng mục.",
+        "registerVi": "해요체, lịch sự thông dụng.",
+        "scopeVi": "Chấm phần được yêu cầu trong ngữ cảnh cho trước.",
+        "prerequisites": [
+          "g-object-determiner"
+        ],
+        "contrasts": [],
+        "examples": [
+          {
+            "ko": "민서의 책이에요.",
+            "vi": "Là sách của Minseo."
+          },
+          {
+            "ko": "유나의 가방이에요.",
+            "vi": "Là cặp của Yuna."
+          }
+        ]
+      },
+      "missionVi": "Viết nhãn đồ thất lạc và giải thích món đồ thuộc về ai."
+    },
+    {
+      "taskId": "pilot-u2-room-inventory-form",
+      "lessonId": "pilot-u2-room-inventory",
+      "conceptId": "g-exist-object",
+      "skill": "contextual-interpretation",
+      "itemId": "g-exist-object::contextual-interpretation",
+      "rubricVersion": "seed-u2-room-inventory-v1",
+      "titleVi": "Nói có hay không có",
+      "objectiveVi": "Nói một đồ vật có sẵn hoặc không có trong ngữ cảnh đã cho.",
+      "inputLabel": "Nhập phần cần trả lời",
+      "source": {
+        "rights": "ORIGINAL_SEED",
+        "status": "NEEDS_LINGUISTIC_REVIEW",
+        "origin": "seed-phase3",
+        "version": "seed-u2-room-inventory-draft-v1"
+      },
+      "training": {
+        "promptVi": "Có bàn học. Điền phần còn thiếu: 책상이 ___.",
+        "answers": [
+          "있어요"
+        ],
+        "explanationVi": "있어요 cho biết có đồ vật được nhắc đến."
+      },
+      "retry": {
+        "promptVi": "Không có bút chì. Điền phần còn thiếu: 연필이 ___.",
+        "answers": [
+          "없어요"
+        ],
+        "explanationVi": "없어요 cho biết không có đồ vật đó."
+      },
+      "transfer": {
+        "promptVi": "Viết cả câu “Có đồng hồ” với 시계. Dùng trợ từ chủ ngữ.",
+        "answers": [
+          "시계가 있어요"
+        ],
+        "explanationVi": "시계 kết thúc bằng nguyên âm nên gắn 가.",
+        "id": "pilot-u2-room-inventory-transfer",
+        "rubricVersion": "seed-u2-room-inventory-transfer-v1"
+      },
+      "cues": {
+        "goal": "Nói một đồ vật có sẵn hoặc không có trong ngữ cảnh đã cho.",
+        "rule": "Dùng 있어요 cho có và 없어요 cho không có. Dùng 이 sau batchim và 가 sau nguyên âm.",
+        "contrast": "책이 있어요. Có sách. 의자가 없어요. Không có ghế."
+      },
+      "grammar": {
+        "form": "이/가 있어요/없어요",
+        "meaningVi": "Nói có hay không có",
+        "functionVi": "Nói một đồ vật có sẵn hoặc không có trong ngữ cảnh đã cho.",
+        "selectionVi": "Dùng 있어요 cho có và 없어요 cho không có. Dùng 이 sau batchim và 가 sau nguyên âm.",
+        "constraintsVi": "Đọc bối cảnh và làm đúng phạm vi câu hỏi.",
+        "alternativesVi": "Ưu tiên câu lịch sự. Các đáp án được chấm liệt kê trong từng mục.",
+        "registerVi": "해요체, lịch sự thông dụng.",
+        "scopeVi": "Chấm phần được yêu cầu trong ngữ cảnh cho trước.",
+        "prerequisites": [
+          "g-object-question"
+        ],
+        "contrasts": [],
+        "examples": [
+          {
+            "ko": "책이 있어요.",
+            "vi": "Có sách."
+          },
+          {
+            "ko": "의자가 없어요.",
+            "vi": "Không có ghế."
+          }
+        ]
+      },
+      "missionVi": "Đọc danh sách của phòng rồi nói một vật có và một vật còn thiếu."
+    },
+    {
+      "taskId": "pilot-u2-room-description-form",
+      "lessonId": "pilot-u2-room-description",
+      "conceptId": "g-room-description",
+      "skill": "contextual-interpretation",
+      "itemId": "g-room-description::contextual-interpretation",
+      "rubricVersion": "seed-u2-room-description-v1",
+      "titleVi": "Mô tả một phòng",
+      "objectiveVi": "Dùng bối cảnh phòng đã nêu để nói có vật gì trong một câu.",
+      "inputLabel": "Nhập phần cần trả lời",
+      "source": {
+        "rights": "ORIGINAL_SEED",
+        "status": "NEEDS_LINGUISTIC_REVIEW",
+        "origin": "seed-phase3",
+        "version": "seed-u2-room-description-draft-v1"
+      },
+      "training": {
+        "promptVi": "Phòng có ghế. Điền trợ từ chỉ nơi: 방___ 의자가 있어요.",
+        "answers": [
+          "에"
+        ],
+        "explanationVi": "에 gắn với 방 để nêu nơi có ghế."
+      },
+      "retry": {
+        "promptVi": "Trong phòng không có bàn. Điền trợ từ: 방___ 책상이 없어요.",
+        "answers": [
+          "에"
+        ],
+        "explanationVi": "에 vẫn diễn đạt nơi chốn trong câu phủ định."
+      },
+      "transfer": {
+        "promptVi": "Viết “Trong phòng có sách”. Bắt đầu bằng 방 và dùng đúng trợ từ.",
+        "answers": [
+          "방에 책이 있어요"
+        ],
+        "explanationVi": "에 gắn vào 방, còn 이 gắn vào 책.",
+        "id": "pilot-u2-room-description-transfer",
+        "rubricVersion": "seed-u2-room-description-transfer-v1"
+      },
+      "cues": {
+        "goal": "Dùng bối cảnh phòng đã nêu để nói có vật gì trong một câu.",
+        "rule": "Gắn 에 vào 방 để nêu nơi đồ vật có mặt. Theo sau là đồ vật và 있어요 hoặc 없어요.",
+        "contrast": "방에 시계가 있어요. Trong phòng có đồng hồ. 방에 의자가 없어요. Trong phòng không có ghế."
+      },
+      "grammar": {
+        "form": "방에 N이/가 있어요",
+        "meaningVi": "Mô tả một phòng",
+        "functionVi": "Dùng bối cảnh phòng đã nêu để nói có vật gì trong một câu.",
+        "selectionVi": "Gắn 에 vào 방 để nêu nơi đồ vật có mặt. Theo sau là đồ vật và 있어요 hoặc 없어요.",
+        "constraintsVi": "Đọc bối cảnh và làm đúng phạm vi câu hỏi.",
+        "alternativesVi": "Ưu tiên câu lịch sự. Các đáp án được chấm liệt kê trong từng mục.",
+        "registerVi": "해요체, lịch sự thông dụng.",
+        "scopeVi": "Chấm phần được yêu cầu trong ngữ cảnh cho trước.",
+        "prerequisites": [
+          "g-exist-object"
+        ],
+        "contrasts": [],
+        "examples": [
+          {
+            "ko": "방에 시계가 있어요.",
+            "vi": "Trong phòng có đồng hồ."
+          },
+          {
+            "ko": "방에 의자가 없어요.",
+            "vi": "Trong phòng không có ghế."
+          }
+        ]
+      },
+      "missionVi": "Xem hai phòng tưởng tượng. Nói mỗi phòng có một vật gì rồi viết một câu mô tả."
+    },
+    {
+      "taskId": "pilot-u0-initials-form",
+      "lessonId": "pilot-u0-initials",
+      "conceptId": "hangul-initial-series",
+      "skill": "hangul-construction",
+      "itemId": "hangul-initial-series::hangul-construction",
+      "rubricVersion": "seed-u0-initials-rubric-v1",
+      "titleVi": "Ghép phụ âm đầu thường, căng và bật hơi",
+      "objectiveVi": "Nhận diện phụ âm đầu bằng hình và ghép với nguyên âm ㅏ.",
+      "inputLabel": "Nhập phần cần trả lời",
+      "source": {
+        "rights": "ORIGINAL_SEED",
+        "status": "NEEDS_LINGUISTIC_REVIEW",
+        "origin": "seed-phase4",
+        "version": "seed-u0-initials-v1"
+      },
+      "training": {
+        "promptVi": "Gõ khối có phụ âm ㅋ và nguyên âm ㅏ.",
+        "answers": [
+          "카"
+        ],
+        "explanationVi": "ㅋ và ㅏ tạo thành 카."
+      },
+      "retry": {
+        "promptVi": "Gõ khối có phụ âm căng ㄲ và nguyên âm ㅏ.",
+        "answers": [
+          "까"
+        ],
+        "explanationVi": "ㄲ và ㅏ tạo thành 까."
+      },
+      "transfer": {
+        "promptVi": "Gõ khối mới gồm ㅌ và ㅏ.",
+        "answers": [
+          "타"
+        ],
+        "explanationVi": "ㅌ đứng bên trái ㅏ trong 타.",
+        "id": "pilot-u0-initials-transfer",
+        "rubricVersion": "seed-u0-initials-transfer-v1"
+      },
+      "cues": {
+        "goal": "Nhận diện phụ âm đầu bằng hình và ghép với nguyên âm ㅏ.",
+        "rule": "Đặt phụ âm đầu bên trái nguyên âm dọc ㅏ. ㄱ là nét cơ sở, ㄲ có hai nét ㄱ, còn ㅋ có thêm một gạch ngang.",
+        "contrast": "가 Khối ㄱ + ㅏ · 까 Khối ㄲ + ㅏ · 카 Khối ㅋ + ㅏ"
+      },
+      "grammar": {
+        "form": "ㄱ/ㄲ/ㅋ + ㅏ",
+        "meaningVi": "Ghép phụ âm đầu thường, căng và bật hơi",
+        "functionVi": "Nhận diện phụ âm đầu bằng hình và ghép với nguyên âm ㅏ.",
+        "selectionVi": "Đặt phụ âm đầu bên trái nguyên âm dọc ㅏ. ㄱ là nét cơ sở, ㄲ có hai nét ㄱ, còn ㅋ có thêm một gạch ngang.",
+        "constraintsVi": "Gõ đúng phần cần trả lời theo tình huống.",
+        "alternativesVi": "Các câu hợp lệ trong phạm vi bài có trong danh sách đáp án.",
+        "registerVi": "Chính tả Hangul.",
+        "scopeVi": "Đánh giá ghép khối bằng chữ gõ.",
+        "prerequisites": [
+          "hangul-block-o"
+        ],
+        "contrasts": [],
+        "examples": [
+          {
+            "ko": "가",
+            "vi": "Khối ㄱ + ㅏ"
+          },
+          {
+            "ko": "까",
+            "vi": "Khối ㄲ + ㅏ"
+          },
+          {
+            "ko": "카",
+            "vi": "Khối ㅋ + ㅏ"
+          }
+        ]
+      },
+      "missionVi": "Viết hai khối có cùng nguyên âm và chỉ ra nét phân biệt phụ âm đầu."
+    },
+    {
+      "taskId": "pilot-u0-compound-form",
+      "lessonId": "pilot-u0-compound",
+      "conceptId": "hangul-compound-vowel",
+      "skill": "hangul-construction",
+      "itemId": "hangul-compound-vowel::hangul-construction",
+      "rubricVersion": "seed-u0-compound-rubric-v1",
+      "titleVi": "Ghép nguyên âm phức vào khối",
+      "objectiveVi": "Ghép nguyên âm phức và nhận ra vị trí của nó trong khối.",
+      "inputLabel": "Nhập phần cần trả lời",
+      "source": {
+        "rights": "ORIGINAL_SEED",
+        "status": "NEEDS_LINGUISTIC_REVIEW",
+        "origin": "seed-phase4",
+        "version": "seed-u0-compound-v1"
+      },
+      "training": {
+        "promptVi": "Gõ khối có ㄱ và nguyên âm ㅘ.",
+        "answers": [
+          "과"
+        ],
+        "explanationVi": "Ghép ㄱ với ㅘ thành 과."
+      },
+      "retry": {
+        "promptVi": "Gõ khối có ㅇ và nguyên âm ㅝ.",
+        "answers": [
+          "워"
+        ],
+        "explanationVi": "ㅇ đầu đứng trống âm, ghép với ㅝ thành 워."
+      },
+      "transfer": {
+        "promptVi": "Ứng dụng bố cục ㅘ với phụ âm đầu ㄴ. Gõ khối mới.",
+        "answers": [
+          "놔"
+        ],
+        "explanationVi": "ㄴ + ㅘ tạo thành 놔.",
+        "id": "pilot-u0-compound-transfer",
+        "rubricVersion": "seed-u0-compound-transfer-v1"
+      },
+      "cues": {
+        "goal": "Ghép nguyên âm phức và nhận ra vị trí của nó trong khối.",
+        "rule": "ㅘ gồm ㅗ ở dưới và nét ㅏ ở bên phải. ㅝ ghép ㅜ với ㅓ. Đặt phụ âm đầu vào khoảng còn trống.",
+        "contrast": "과 ㄱ + ㅘ · 워 ㅇ + ㅝ"
+      },
+      "grammar": {
+        "form": "ㅗ + ㅏ → ㅘ, ㅜ + ㅓ → ㅝ",
+        "meaningVi": "Ghép nguyên âm phức vào khối",
+        "functionVi": "Ghép nguyên âm phức và nhận ra vị trí của nó trong khối.",
+        "selectionVi": "ㅘ gồm ㅗ ở dưới và nét ㅏ ở bên phải. ㅝ ghép ㅜ với ㅓ. Đặt phụ âm đầu vào khoảng còn trống.",
+        "constraintsVi": "Gõ đúng phần cần trả lời theo tình huống.",
+        "alternativesVi": "Các câu hợp lệ trong phạm vi bài có trong danh sách đáp án.",
+        "registerVi": "Chính tả Hangul.",
+        "scopeVi": "Đánh giá ghép khối bằng chữ gõ.",
+        "prerequisites": [
+          "hangul-block-o"
+        ],
+        "contrasts": [],
+        "examples": [
+          {
+            "ko": "과",
+            "vi": "ㄱ + ㅘ"
+          },
+          {
+            "ko": "워",
+            "vi": "ㅇ + ㅝ"
+          }
+        ]
+      },
+      "missionVi": "Viết 과 và 워 rồi khoanh phần nguyên âm phức trong mỗi khối."
+    },
+    {
+      "taskId": "pilot-u0-double-final-form",
+      "lessonId": "pilot-u0-double-final",
+      "conceptId": "hangul-double-batchim",
+      "skill": "hangul-construction",
+      "itemId": "hangul-double-batchim::hangul-construction",
+      "rubricVersion": "seed-u0-double-final-rubric-v1",
+      "titleVi": "Ghép và viết batchim kép",
+      "objectiveVi": "Đặt hai phụ âm đúng thứ tự dưới cùng khi viết một khối có batchim kép.",
+      "inputLabel": "Nhập phần cần trả lời",
+      "source": {
+        "rights": "ORIGINAL_SEED",
+        "status": "NEEDS_LINGUISTIC_REVIEW",
+        "origin": "seed-phase4",
+        "version": "seed-u0-double-final-v1"
+      },
+      "training": {
+        "promptVi": "Gõ khối có ㅇ đầu, ㅣ và batchim ㄺ.",
+        "answers": [
+          "읽"
+        ],
+        "explanationVi": "Ghi ㄹ trước ㄱ ở hàng dưới."
+      },
+      "retry": {
+        "promptVi": "Gõ khối có ㄱ đầu, ㅏ và batchim ㅄ.",
+        "answers": [
+          "값"
+        ],
+        "explanationVi": "Cụm dưới gồm ㅂ rồi ㅅ."
+      },
+      "transfer": {
+        "promptVi": "Gõ khối có ㅇ đầu, ㅏ và batchim ㄵ.",
+        "answers": [
+          "앉"
+        ],
+        "explanationVi": "Cụm dưới gồm ㄴ rồi ㅈ.",
+        "id": "pilot-u0-double-final-transfer",
+        "rubricVersion": "seed-u0-double-final-transfer-v1"
+      },
+      "cues": {
+        "goal": "Đặt hai phụ âm đúng thứ tự dưới cùng khi viết một khối có batchim kép.",
+        "rule": "Giữ phụ âm đầu và nguyên âm ở hàng trên. Cụm phụ âm cuối nằm ở dưới. Bài này chỉ chấm chính tả, vì cách đọc còn tùy âm đi sau.",
+        "contrast": "읽 ㅇ + ㅣ + ㄺ · 값 ㄱ + ㅏ + ㅄ"
+      },
+      "grammar": {
+        "form": "Khối có phụ âm cuối kép",
+        "meaningVi": "Ghép và viết batchim kép",
+        "functionVi": "Đặt hai phụ âm đúng thứ tự dưới cùng khi viết một khối có batchim kép.",
+        "selectionVi": "Giữ phụ âm đầu và nguyên âm ở hàng trên. Cụm phụ âm cuối nằm ở dưới. Bài này chỉ chấm chính tả, vì cách đọc còn tùy âm đi sau.",
+        "constraintsVi": "Gõ đúng phần cần trả lời theo tình huống.",
+        "alternativesVi": "Các câu hợp lệ trong phạm vi bài có trong danh sách đáp án.",
+        "registerVi": "Chính tả Hangul.",
+        "scopeVi": "Đánh giá ghép khối bằng chữ gõ.",
+        "prerequisites": [
+          "hangul-block-o"
+        ],
+        "contrasts": [],
+        "examples": [
+          {
+            "ko": "읽",
+            "vi": "ㅇ + ㅣ + ㄺ"
+          },
+          {
+            "ko": "값",
+            "vi": "ㄱ + ㅏ + ㅄ"
+          }
+        ]
+      },
+      "missionVi": "Viết 앉 rồi chỉ ra từng Jamo và phần batchim kép."
+    },
+    {
+      "taskId": "pilot-u1-ask-name-form",
+      "lessonId": "pilot-u1-ask-name",
+      "conceptId": "intro-identity",
+      "skill": "contextual-interpretation",
+      "itemId": "intro-identity::contextual-interpretation",
+      "rubricVersion": "seed-u1-ask-name-rubric-v1",
+      "titleVi": "Hỏi và trả lời tên",
+      "objectiveVi": "Hiểu một câu hỏi tên và chọn thông tin để trả lời lịch sự.",
+      "inputLabel": "Nhập phần cần trả lời",
+      "source": {
+        "rights": "ORIGINAL_SEED",
+        "status": "NEEDS_LINGUISTIC_REVIEW",
+        "origin": "seed-phase4",
+        "version": "seed-u1-ask-name-v1"
+      },
+      "training": {
+        "promptVi": "Người đối thoại hỏi 이름이 뭐예요? Bạn dùng tên 민수. Gõ một câu trả lời lịch sự.",
+        "answers": [
+          "민수예요",
+          "제 이름은 민수예요",
+          "저는 민수예요"
+        ],
+        "explanationVi": "민수 kết thúc bằng nguyên âm nên dùng 예요."
+      },
+      "retry": {
+        "promptVi": "Bạn dùng tên 지민. Trả lời câu hỏi về tên bằng một câu lịch sự.",
+        "answers": [
+          "지민이에요",
+          "제 이름은 지민이에요",
+          "저는 지민이에요"
+        ],
+        "explanationVi": "지민 có batchim ㄴ nên dùng 이에요."
+      },
+      "transfer": {
+        "promptVi": "Tại bàn ghi danh, người đối thoại chưa biết tên bạn. Giới thiệu tên 유나 bằng một câu lịch sự.",
+        "answers": [
+          "유나예요",
+          "제 이름은 유나예요",
+          "저는 유나예요"
+        ],
+        "explanationVi": "Giới thiệu tên bằng 유나예요.",
+        "id": "pilot-u1-ask-name-transfer",
+        "rubricVersion": "seed-u1-ask-name-transfer-v1"
+      },
+      "cues": {
+        "goal": "Hiểu một câu hỏi tên và chọn thông tin để trả lời lịch sự.",
+        "rule": "이름이 뭐예요? hỏi tên. Có thể trả lời bằng tên + đuôi lịch sự, hoặc nêu rõ 제 이름은 trước tên.",
+        "contrast": "이름이 뭐예요? Bạn tên gì? · 제 이름은 민수예요. Tôi tên Minsu."
+      },
+      "grammar": {
+        "form": "이름이 뭐예요?",
+        "meaningVi": "Hỏi và trả lời tên",
+        "functionVi": "Hiểu một câu hỏi tên và chọn thông tin để trả lời lịch sự.",
+        "selectionVi": "이름이 뭐예요? hỏi tên. Có thể trả lời bằng tên + đuôi lịch sự, hoặc nêu rõ 제 이름은 trước tên.",
+        "constraintsVi": "Gõ đúng phần cần trả lời theo tình huống.",
+        "alternativesVi": "Các câu hợp lệ trong phạm vi bài có trong danh sách đáp án.",
+        "registerVi": "해요체 lịch sự thông dụng.",
+        "scopeVi": "Chấm mục tiêu cụ thể theo exact form trong ngữ cảnh đã cho.",
+        "prerequisites": [
+          "g-copula-ieyo-yeyo"
+        ],
+        "contrasts": [],
+        "examples": [
+          {
+            "ko": "이름이 뭐예요?",
+            "vi": "Bạn tên gì?"
+          },
+          {
+            "ko": "제 이름은 민수예요.",
+            "vi": "Tôi tên Minsu."
+          }
+        ]
+      },
+      "missionVi": "Dùng tên hư cấu, hỏi tên hoặc tự giới thiệu rồi đổi lượt."
+    },
+    {
+      "taskId": "pilot-u1-topic-contrast-form",
+      "lessonId": "pilot-u1-topic-contrast",
+      "conceptId": "g-topic-vs-subject",
+      "skill": "contextual-interpretation",
+      "itemId": "g-topic-vs-subject::contextual-interpretation",
+      "rubricVersion": "seed-u1-topic-contrast-rubric-v1",
+      "titleVi": "Đặt hai người cạnh nhau để đối chiếu",
+      "objectiveVi": "Đánh dấu mỗi chủ đề trong hai câu đối chiếu rõ ràng.",
+      "inputLabel": "Nhập phần cần trả lời",
+      "source": {
+        "rights": "ORIGINAL_SEED",
+        "status": "NEEDS_LINGUISTIC_REVIEW",
+        "origin": "seed-phase4",
+        "version": "seed-u1-topic-contrast-v1"
+      },
+      "training": {
+        "promptVi": "Trong cặp đối chiếu, điền một trợ từ: 유나___ 학생이에요. 민준은 선생님이에요.",
+        "answers": [
+          "는"
+        ],
+        "explanationVi": "유나 kết thúc bằng nguyên âm."
+      },
+      "retry": {
+        "promptVi": "Điền trợ từ đối chiếu: 민준___ 학생이에요. 수아는 선생님이에요.",
+        "answers": [
+          "은"
+        ],
+        "explanationVi": "민준 có batchim ㄴ."
+      },
+      "transfer": {
+        "promptVi": "Điền trợ từ đối chiếu trong cặp quốc tịch: 서준___ 한국 사람이에요. 미나는 베트남 사람이에요.",
+        "answers": [
+          "은"
+        ],
+        "explanationVi": "서준 có batchim ㄴ.",
+        "id": "pilot-u1-topic-contrast-transfer",
+        "rubricVersion": "seed-u1-topic-contrast-transfer-v1"
+      },
+      "cues": {
+        "goal": "Đánh dấu mỗi chủ đề trong hai câu đối chiếu rõ ràng.",
+        "rule": "Khi chủ ý đặt hai người cạnh nhau để nói điểm khác, có thể dùng 은/는 cho mỗi người. Sau phụ âm chọn 은, sau nguyên âm chọn 는.",
+        "contrast": "유나는 학생이에요. 민준은 선생님이에요. Yuna là học sinh. Còn Minjun là giáo viên. · 민수는 베트남 사람이에요. 수진은 한국 사람이에요. Minsu là người Việt Nam. Còn Sujin là người Hàn."
+      },
+      "grammar": {
+        "form": "은/는 trong đối chiếu đã nêu",
+        "meaningVi": "Đặt hai người cạnh nhau để đối chiếu",
+        "functionVi": "Đánh dấu mỗi chủ đề trong hai câu đối chiếu rõ ràng.",
+        "selectionVi": "Khi chủ ý đặt hai người cạnh nhau để nói điểm khác, có thể dùng 은/는 cho mỗi người. Sau phụ âm chọn 은, sau nguyên âm chọn 는.",
+        "constraintsVi": "Gõ đúng phần cần trả lời theo tình huống.",
+        "alternativesVi": "Các câu hợp lệ trong phạm vi bài có trong danh sách đáp án.",
+        "registerVi": "해요체 lịch sự thông dụng.",
+        "scopeVi": "Chấm mục tiêu cụ thể theo exact form trong ngữ cảnh đã cho.",
+        "prerequisites": [
+          "g-topic-eun-neun"
+        ],
+        "contrasts": [],
+        "examples": [
+          {
+            "ko": "유나는 학생이에요. 민준은 선생님이에요.",
+            "vi": "Yuna là học sinh. Còn Minjun là giáo viên."
+          },
+          {
+            "ko": "민수는 베트남 사람이에요. 수진은 한국 사람이에요.",
+            "vi": "Minsu là người Việt Nam. Còn Sujin là người Hàn."
+          }
+        ]
+      },
+      "missionVi": "Giới thiệu hai người khác nghề hoặc quốc tịch rồi nói vì sao bạn chọn trợ từ."
+    },
+    {
+      "taskId": "pilot-u2-room-reading-form",
+      "lessonId": "pilot-u2-room-reading",
+      "conceptId": "g-room-description",
+      "skill": "form-to-meaning",
+      "itemId": "g-room-description::form-to-meaning",
+      "rubricVersion": "seed-u2-room-reading-rubric-v1",
+      "titleVi": "Đọc một ghi chú trong lớp",
+      "objectiveVi": "Lấy thông tin có, không có hoặc sở hữu từ một ghi chú ngắn.",
+      "inputLabel": "Nhập phần cần trả lời",
+      "source": {
+        "rights": "ORIGINAL_SEED",
+        "status": "NEEDS_LINGUISTIC_REVIEW",
+        "origin": "seed-phase4",
+        "version": "seed-u2-room-reading-v1"
+      },
+      "training": {
+        "promptVi": "Đọc 방에 책이 있어요. 시계가 없어요. Gõ tên đồ vật có trong phòng.",
+        "answers": [
+          "책"
+        ],
+        "explanationVi": "책이 있어요 nghĩa là có sách."
+      },
+      "retry": {
+        "promptVi": "Đọc 방에 의자가 있어요. 연필이 없어요. Gõ tên đồ vật không có.",
+        "answers": [
+          "연필"
+        ],
+        "explanationVi": "연필이 없어요 nghĩa là không có bút chì."
+      },
+      "transfer": {
+        "promptVi": "Đọc 민서의 가방이에요. 방에 가방이 있어요. Gõ tên người sở hữu.",
+        "answers": [
+          "민서"
+        ],
+        "explanationVi": "민서 đứng trước 의.",
+        "id": "pilot-u2-room-reading-transfer",
+        "rubricVersion": "seed-u2-room-reading-transfer-v1"
+      },
+      "cues": {
+        "goal": "Lấy thông tin có, không có hoặc sở hữu từ một ghi chú ngắn.",
+        "rule": "Tìm tên vật, rồi đọc phần 있어요/없어요 hoặc cụm người sở hữu với 의. Dấu chấm chia các mẩu thông tin.",
+        "contrast": "방에 가방이 있어요. 시계가 없어요. Trong phòng có cặp. Không có đồng hồ. · 유나의 책이에요. Là sách của Yuna."
+      },
+      "grammar": {
+        "form": "Đọc câu về đồ vật trong phòng",
+        "meaningVi": "Đọc một ghi chú trong lớp",
+        "functionVi": "Lấy thông tin có, không có hoặc sở hữu từ một ghi chú ngắn.",
+        "selectionVi": "Tìm tên vật, rồi đọc phần 있어요/없어요 hoặc cụm người sở hữu với 의. Dấu chấm chia các mẩu thông tin.",
+        "constraintsVi": "Gõ đúng phần cần trả lời theo tình huống.",
+        "alternativesVi": "Các câu hợp lệ trong phạm vi bài có trong danh sách đáp án.",
+        "registerVi": "해요체 lịch sự thông dụng.",
+        "scopeVi": "Chấm mục tiêu cụ thể theo exact form trong ngữ cảnh đã cho.",
+        "prerequisites": [
+          "g-room-description",
+          "g-noun-possessor"
+        ],
+        "contrasts": [],
+        "examples": [
+          {
+            "ko": "방에 가방이 있어요. 시계가 없어요.",
+            "vi": "Trong phòng có cặp. Không có đồng hồ."
+          },
+          {
+            "ko": "유나의 책이에요.",
+            "vi": "Là sách của Yuna."
+          }
+        ]
+      },
+      "missionVi": "Đọc ghi chú cho bạn nghe nếu muốn và dùng hai câu để báo lại đồ trong phòng."
+    }
+  ],
+  "lessons": [
+    {
+      "id": "pilot-u1-copula",
+      "unit": 1,
+      "titleVi": "Luyện 이에요/예요",
+      "prerequisiteLessons": [
+        "u1-l1"
+      ],
+      "taskIds": [
+        "u1-l3-ex1"
+      ],
+      "vocabulary": []
+    },
+    {
+      "id": "pilot-u1-negation",
+      "unit": 1,
+      "titleVi": "Luyện 이/가 아니에요",
+      "prerequisiteLessons": [
+        "pilot-u1-copula"
+      ],
+      "taskIds": [
+        "pilot-u1-negative-form"
+      ],
+      "vocabulary": []
+    },
+    {
+      "id": "pilot-u2-classroom",
+      "unit": 2,
+      "titleVi": "Đồ vật trong lớp",
+      "prerequisiteLessons": [
+        "pilot-u1-copula"
+      ],
+      "taskIds": [
+        "pilot-u2-classroom-object"
+      ],
+      "vocabulary": [
+        "v-chaek",
+        "v-chaeksang",
+        "v-uija",
+        "v-gabang",
+        "v-yeonpil",
+        "v-sigye"
+      ]
+    },
+    {
+      "id": "pilot-u2-object-question",
+      "unit": 2,
+      "titleVi": "Hỏi tên đồ vật",
+      "prerequisiteLessons": [
+        "pilot-u2-classroom"
+      ],
+      "taskIds": [
+        "pilot-u2-object-question-form"
+      ],
+      "vocabulary": [
+        "v-chaek",
+        "v-uija",
+        "v-yeonpil",
+        "v-sigye"
+      ]
+    },
+    {
+      "id": "pilot-u2-object-determiner",
+      "unit": 2,
+      "titleVi": "Nói cái nào",
+      "prerequisiteLessons": [
+        "pilot-u2-classroom"
+      ],
+      "taskIds": [
+        "pilot-u2-object-determiner-form"
+      ],
+      "vocabulary": [
+        "v-chaek",
+        "v-uija",
+        "v-yeonpil",
+        "v-sigye"
+      ]
+    },
+    {
+      "id": "pilot-u2-object-owner",
+      "unit": 2,
+      "titleVi": "Nói đồ vật của ai",
+      "prerequisiteLessons": [
+        "pilot-u2-object-determiner"
+      ],
+      "taskIds": [
+        "pilot-u2-object-owner-form"
+      ],
+      "vocabulary": [
+        "v-chaek",
+        "v-uija",
+        "v-yeonpil",
+        "v-sigye"
+      ]
+    },
+    {
+      "id": "pilot-u2-room-inventory",
+      "unit": 2,
+      "titleVi": "Nói có hay không có",
+      "prerequisiteLessons": [
+        "pilot-u2-object-question"
+      ],
+      "taskIds": [
+        "pilot-u2-room-inventory-form"
+      ],
+      "vocabulary": [
+        "v-chaek",
+        "v-uija",
+        "v-yeonpil",
+        "v-sigye"
+      ]
+    },
+    {
+      "id": "pilot-u2-room-description",
+      "unit": 2,
+      "titleVi": "Mô tả một phòng",
+      "prerequisiteLessons": [
+        "pilot-u2-room-inventory"
+      ],
+      "taskIds": [
+        "pilot-u2-room-description-form"
+      ],
+      "vocabulary": [
+        "v-chaek",
+        "v-uija",
+        "v-yeonpil",
+        "v-sigye"
+      ]
+    },
+    {
+      "id": "pilot-u0-initials",
+      "unit": 0,
+      "titleVi": "Ghép phụ âm đầu thường, căng và bật hơi",
+      "prerequisiteLessons": [
+        "u0-l3"
+      ],
+      "taskIds": [
+        "pilot-u0-initials-form"
+      ],
+      "vocabulary": []
+    },
+    {
+      "id": "pilot-u0-compound",
+      "unit": 0,
+      "titleVi": "Ghép nguyên âm phức vào khối",
+      "prerequisiteLessons": [
+        "u0-l4"
+      ],
+      "taskIds": [
+        "pilot-u0-compound-form"
+      ],
+      "vocabulary": []
+    },
+    {
+      "id": "pilot-u0-double-final",
+      "unit": 0,
+      "titleVi": "Ghép và viết batchim kép",
+      "prerequisiteLessons": [
+        "u0-l5"
+      ],
+      "taskIds": [
+        "pilot-u0-double-final-form"
+      ],
+      "vocabulary": []
+    },
+    {
+      "id": "pilot-u1-ask-name",
+      "unit": 1,
+      "titleVi": "Hỏi và trả lời tên",
+      "prerequisiteLessons": [
+        "u1-l3",
+        "pilot-u1-copula"
+      ],
+      "taskIds": [
+        "pilot-u1-ask-name-form"
+      ],
+      "vocabulary": []
+    },
+    {
+      "id": "pilot-u1-topic-contrast",
+      "unit": 1,
+      "titleVi": "Đặt hai người cạnh nhau để đối chiếu",
+      "prerequisiteLessons": [
+        "u1-l2"
+      ],
+      "taskIds": [
+        "pilot-u1-topic-contrast-form"
+      ],
+      "vocabulary": []
+    },
+    {
+      "id": "pilot-u2-room-reading",
+      "unit": 2,
+      "titleVi": "Đọc một ghi chú trong lớp",
+      "prerequisiteLessons": [
+        "pilot-u2-room-description",
+        "pilot-u2-object-owner"
+      ],
+      "taskIds": [
+        "pilot-u2-room-reading-form"
+      ],
+      "vocabulary": []
+    }
+  ],
+  "vocabulary": [
+    {
+      "id": "v-chaek",
+      "ko": "책",
+      "vi": "sách",
+      "batchim": true
+    },
+    {
+      "id": "v-chaeksang",
+      "ko": "책상",
+      "vi": "bàn học",
+      "batchim": true
+    },
+    {
+      "id": "v-uija",
+      "ko": "의자",
+      "vi": "ghế",
+      "batchim": false
+    },
+    {
+      "id": "v-gabang",
+      "ko": "가방",
+      "vi": "cặp",
+      "batchim": true
+    },
+    {
+      "id": "v-yeonpil",
+      "ko": "연필",
+      "vi": "bút chì",
+      "batchim": true
+    },
+    {
+      "id": "v-sigye",
+      "ko": "시계",
+      "vi": "đồng hồ",
+      "batchim": false
+    }
+  ],
+  "checkpoint": {
+    "id": "pilot-checkpoint-u1u2",
+    "prerequisiteLessons": [
+      "pilot-u1-negation",
+      "pilot-u2-classroom"
+    ],
+    "forms": [
+      {
+        "id": "pilot-checkpoint-word",
+        "formType": "recognition",
+        "choices": ["시계", "가방", "연필"],
+        "promptVi": "Từ nào nghĩa là ‘cặp’?",
+        "answers": [
+          "가방"
+        ],
+        "explanationVi": "가방 là cặp hoặc túi."
+      },
+      {
+        "id": "pilot-checkpoint-recall",
+        "formType": "recall",
+        "promptVi": "Tự gõ từ tiếng Hàn cho ‘ghế’.",
+        "answers": [
+          "의자"
+        ],
+        "explanationVi": "의자 là ghế."
+      },
+      {
+        "id": "pilot-checkpoint-predicate",
+        "formType": "grammar",
+        "promptVi": "Điền đuôi lịch sự, rút gọn nếu có: 제 친구는 작가___. (작가: nhà văn)",
+        "answers": ["예요"],
+        "explanationVi": "작가 kết thúc bằng nguyên âm. Dạng rút gọn là 작가예요."
+      },
+      {
+        "id": "pilot-checkpoint-grammar",
+        "formType": "context",
+        "promptVi": "Một quyển sách ở ngay cạnh bạn, người nói. Điền từ chỉ vật: ___ 책이에요.",
+        "answers": [
+          "이거",
+          "이것"
+        ],
+        "explanationVi": "이거 và 이것 có thể chỉ vật gần người nói."
+      }
+    ]
+  }
+}

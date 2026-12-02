@@ -3,7 +3,7 @@
   "unitNumber": 0,
   "title": "Hangul & Tai Nghe Tiếng Hàn",
   "pedagogicalNotes": [
-    "Áp dụng HVPT (High Variability Phonetic Training) theo Lee & Park (2025) và Uchihara et al. (2025): mọi bài nghe cặp tối thiểu phát qua 3-4 giọng và nhiều tốc độ.",
+    "Luyện phân biệt cặp âm bằng mẫu tổng hợp cục bộ khi có. Chất lượng mẫu, biến thiên người nói và hiệu quả luyện nghe cần được đánh giá riêng.",
     "Đánh thẳng vào 3 điểm yếu của người Việt: hệ phụ âm tắc 3 bậc, cặp nguyên âm ㅗ/ㅓ và ㅐ/ㅔ, patchim ㄴ/ㄹ (DTU 2024; Im 2019)."
   ],
   "lessons": [
@@ -31,7 +31,7 @@
           "stage": 1,
           "type": "hvpt_minimal_pair",
           "contrastCategory": "vowel_pair",
-          "promptVi": "Nghe kỹ khẩu hình nguyên âm từ nhiều giọng đọc và chọn chữ đúng:",
+          "promptVi": "Nghe âm và chọn chữ tương ứng.",
           "audioVariants": [
             { "speakerId": "female_seoul_1", "rate": "normal", "audioKey": "hvpt/eo_f1_norm.mp3" },
             { "speakerId": "male_seoul_1", "rate": "slow", "audioKey": "hvpt/eo_m1_slow.mp3" },
@@ -123,7 +123,7 @@
     {
       "lessonId": "u0-l3",
       "order": 3,
-      "title": "HVPT Đặc Biệt: 3 Bậc Phụ Âm Tắc (Thường – Căng – Bật hơi)",
+      "title": "Phân biệt ba loại phụ âm tắc (thường, căng, bật hơi)",
       "description": "Luyện tai đa giọng & đa tốc độ để phân biệt bộ ba ㄱ/ㄲ/ㅋ, ㄷ/ㄸ/ㅌ, ㅂ/ㅃ/ㅍ, ㅈ/ㅉ/ㅊ.",
       "explicitRule": {
         "title": "2 chìa khóa âm thanh: Lượng hơi (VOT) + Cao độ nguyên âm sau (f0)",

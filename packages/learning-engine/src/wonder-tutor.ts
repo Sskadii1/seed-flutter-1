@@ -27,6 +27,7 @@ import {
   describeKoreanSyllableOrWordVi,
   generateScallopedCloudGeometry,
   hashString,
+  mergeBoundingBoxes,
 } from './wonder-board';
 import {
   buildHierarchicalSemanticTree,
@@ -37,6 +38,8 @@ import { buildHangulStrokeOrderDemo } from './hangul-stroke-order';
 import { buildEnglishDiscoveryCard, describeEnglishWordVi } from './wonder-english';
 import { decomposeHangulUnit } from './wonder-hangul';
 import { findWonderPracticeActivities } from './wonder-practice';
+import { getWonderRegionRole, isWonderRegionInRecognitionScope } from './wonder-language';
+import { classifyWonderCommunicativeUnit } from './wonder-communicative';
 
 function tokenizeMeaningfulRoots(text: string): string[] {
   return text
@@ -89,6 +92,16 @@ export function classifyLearningIntents(
   const txt = region.recognizedText.trim();
   const lower = txt.toLowerCase();
   const intents: WonderDetectedIntent[] = [];
+  const role = getWonderRegionRole(region);
+  if (role === 'translation-pair' || role === 'code-switching') {
+    return [{ intent: 'UNKNOWN_INTENT', confidence: 0.9, evidence: [role] }];
+  }
+  if (role === 'translation-request') {
+    intents.push({ intent: 'ASK_TRANSLATION', confidence: 0.98, evidence: ['Explicit translation request'] });
+  }
+  if (role === 'grammar-question') {
+    intents.push({ intent: 'ASK_GRAMMAR', confidence: 0.97, evidence: ['Explicit grammar question'] });
+  }
 
   // 1. Explicit beginner start / new topic request
   if (
@@ -97,10 +110,7 @@ export function classifyLearningIntents(
     lower.includes('bắt đầu học') ||
     lower.includes('giới thiệu bản thân') ||
     lower.includes('muốn học') ||
-    lower.includes('học tiếng hàn') ||
-    lower.includes('học tiếng anh') ||
-    lower.includes('tiếng anh') ||
-    lower.includes('english') ||
+    /^(?:học tiếng (?:hàn|anh)|learn (?:korean|english))[.!?]?$/.test(lower) ||
     lower.includes('cách gọi')
   ) {
     const topic = lower.includes('giới thiệu')
@@ -426,6 +436,7 @@ export function orchestrateWonderTutor(params: {
   existingAnnotations: WonderAnnotation[];
   existingTeachingCards: WonderTeachingCard[];
   learnerProfile?: AdaptiveAiProfile;
+  topicExposure?: { introduced: boolean; learnerScope: string; focusConceptId?: string; focusIntroduced?: boolean };
   recordedEventKeys?: Set<string>;
   previousTree?: WonderSemanticTree;
   nowMs?: number;
@@ -561,6 +572,7 @@ export function orchestrateWonderTutor(params: {
     header: string;
     explanation: string;
     error?: boolean;
+    category?: WonderAnnotation['linguistic_category'];
   }) => {
     const { id, activityId, conceptId, region, text, strokeIds, bbox, start, end, header, explanation, error } = input;
     if (activeExistingAnnotations.some((a) => a.annotation_id === id && ['active', 'dismissed'].includes(a.status))) return;
@@ -574,7 +586,7 @@ export function orchestrateWonderTutor(params: {
       recognized_text: region.recognizedText, target_text: text, target_span: { start, end },
       target_geometry: bbox, note_geometry: noteBox, arrow_path: arrow,
       annotation_type: error ? 'spelling_correction' : 'explanation',
-      linguistic_category: 'hangul_shape', severity: error ? 'error' : 'info',
+      linguistic_category: input.category ?? 'hangul_shape', severity: error ? 'error' : 'info',
       granularity: decomposeHangulUnit(text) ? 'CHARACTER' : 'WORD',
       confidence: region.confidence, suggested_correction: header, explanation, hint: '',
       visual_style: { shape: error ? 'scalloped_cloud' : 'soft_bubble', accentColor: error ? theme.aiCorrectionHex : theme.aiSupportHex },
@@ -590,8 +602,7 @@ export function orchestrateWonderTutor(params: {
     if (activity.intent === 'UNKNOWN_PRACTICE_INTENT' && activity.occurrences.some(({ region }) =>
       semanticTree.nodes.find((n) => n.id === `sent_${region.regionId}`)
         ?.spacingHypotheses?.[0]?.spacingIssue === 'excessive_spaces')) continue;
-    if (board.targetLanguage === 'en' && activity.occurrences[0].region.language !== 'en') continue;
-    if (board.targetLanguage === 'ko' && activity.occurrences[0].region.language !== 'ko') continue;
+    if (!activity.occurrences.every((item) => isWonderRegionInRecognitionScope(item.region, board.recognitionLanguageMode ?? 'auto'))) continue;
     const correctOccurrences = activity.occurrences.filter(({ region, text }) =>
       !confirmedTargets.has(region.regionId) || confirmedTargets.get(region.regionId) === text.normalize('NFC'));
     const anchor = correctOccurrences[0];
@@ -661,8 +672,36 @@ export function orchestrateWonderTutor(params: {
 
   for (const reg of regions) {
     if (practiceByRegionId[reg.regionId]) continue;
+    if (!isWonderRegionInRecognitionScope(reg, board.recognitionLanguageMode ?? 'auto')) continue;
     const intents = classifyLearningIntents(reg, context, board);
     intentsByRegionId[reg.regionId] = intents;
+
+    const utterance = classifyWonderCommunicativeUnit(reg.recognizedText);
+    if (utterance?.language === reg.language && reg.recognitionStatus === 'RECOGNIZED' &&
+        reg.completeness === 'complete' && reg.confidence >= 0.78 && reg.strokeIds.length > 0) {
+      const text = reg.recognizedText;
+      const matching = activeExistingAnnotations.some((ann) => ann.status === 'active' &&
+        ann.recognized_text === text && ann.source_stroke_ids.every((id) => reg.strokeIds.includes(id)) &&
+        ann.learning_concept_ids.includes(`wonder:communicative:${utterance.kind}`));
+      for (const ann of activeExistingAnnotations) {
+        if (ann.status === 'active' && ann.severity === 'info' && ann.recognized_text !== text &&
+            ann.learning_concept_ids.some((id) => id.startsWith('wonder:communicative:')) &&
+            ann.source_stroke_ids.every((id) => reg.strokeIds.includes(id))) {
+          retractedAnnotationIds.push(ann.annotation_id);
+        }
+      }
+      if (!matching && (board.aiMode === 'tutor' || board.aiMode === 'review' || board.aiMode === 'discovery')) {
+        addPracticeNote({
+          id: `ann_utterance_${reg.recognitionId ?? reg.regionId}`,
+          activityId: `utterance_${reg.regionId}`,
+          conceptId: `wonder:communicative:${utterance.kind}`,
+          region: reg, text, strokeIds: reg.strokeIds, bbox: reg.bbox,
+          start: 0, end: text.length, header: utterance.language === 'en' ? `${text} [EN]` : text,
+          explanation: utterance.explanation, category: 'naturalness',
+        });
+      }
+      continue;
+    }
 
     const sentenceNode = semanticTree.nodes.find((n) => n.id === `sent_${reg.regionId}`);
     const primaryIntent = intents[0];
@@ -725,6 +764,42 @@ export function orchestrateWonderTutor(params: {
     }
 
     const txt = reg.recognizedText;
+    if (primaryIntent.intent === 'ASK_TRANSLATION') {
+      const greeting = txt.match(/["“'](hi(?: there)?|hello(?: there)?|good morning)["”']/i);
+      if (greeting?.index !== undefined && /(?:in Korean|tiếng Hàn)/i.test(txt)) {
+        const start = greeting.index + 1;
+        const end = start + greeting[1].length;
+        const anchors = (reg.characterSpans.length ? reg.characterSpans : reg.spans)
+          .filter((span) => span.startIndex < end && span.endIndex > start);
+        const ids = [...new Set(anchors.flatMap((span) => span.strokeIds))];
+        if (ids.length) {
+          addPracticeNote({
+            id: `ann_greeting_translation_${reg.recognitionId ?? reg.regionId}`,
+            activityId: `greeting_translation_${reg.regionId}`, conceptId: 'wonder:communicative:greeting',
+            region: reg, text: greeting[1], start, end, strokeIds: ids,
+            bbox: mergeBoundingBoxes(anchors.map((span) => span.bbox)), header: '안녕하세요',
+            explanation: '안녕하세요 là lời chào lịch sự thông dụng. 안녕 phù hợp khi chào thân mật.',
+            category: 'vocabulary',
+          });
+        }
+      }
+      continue;
+    }
+    if (primaryIntent.intent === 'ASK_GRAMMAR' && getWonderRegionRole(reg) === 'grammar-question') {
+      const target = reg.spans.find((span) => /^(?:이에요|예요)[?!.]?$/.test(span.text));
+      const noun = txt.match(/(?:^|\s)([가-힣]+)\s+(?:dùng|đi với|ghép với)\s+(?:이에요|예요)/i)?.[1];
+      if (target && noun && !activeExistingAnnotations.some((ann) => ann.status === 'active' &&
+          target.strokeIds.some((id) => ann.source_stroke_ids.includes(id)))) {
+        const ending = hasBatchim(noun) ? '이에요' : '예요';
+        const reason = hasBatchim(noun) ? 'có phụ âm cuối' : 'kết thúc bằng nguyên âm';
+        addPracticeNote({ id: `ann_question_${reg.recognitionId ?? reg.regionId}`,
+          activityId: `question_${reg.regionId}`, region: reg, text: target.text,
+          strokeIds: target.strokeIds, bbox: target.bbox, start: target.startIndex, end: target.endIndex,
+          header: `${noun}${ending}`, explanation: `${noun} ${reason}, nên dùng ${ending} trong câu giới thiệu lịch sự.`,
+          conceptId: 'g-copula-ieyo-yeyo' });
+      }
+      continue;
+    }
 
     // 2. Question intents: ASK_HOW_TO_WRITE -> NIKL Hangul Stroke Order Demo
     if (intents.some((i) => i.intent === 'ASK_HOW_TO_WRITE')) {
@@ -997,7 +1072,6 @@ export function orchestrateWonderTutor(params: {
     ]);
     const isEnglishPracticeList =
       reg.language === 'en' &&
-      (board.targetLanguage ?? 'auto') !== 'ko' &&
       reg.spans.length >= 2 &&
       reg.spans.length <= 5 &&
       !/[.!?]$/.test(txt.trim()) &&
@@ -1008,10 +1082,8 @@ export function orchestrateWonderTutor(params: {
 
     if (
       (((reg.language === 'ko' || reg.language === 'mixed') &&
-        (board.targetLanguage ?? 'auto') !== 'en' &&
         (primaryIntent.intent === 'PRACTICE_VOCABULARY' || isPracticeList || isDecodedSingleMergedWord)) ||
         (reg.language === 'en' &&
-          (board.targetLanguage ?? 'auto') !== 'ko' &&
           (primaryIntent.intent === 'PRACTICE_VOCABULARY' || isEnglishPracticeList))) &&
       (board.aiMode === 'tutor' || board.aiMode === 'discovery' || board.aiMode === 'review')
     ) {
@@ -1189,6 +1261,8 @@ export function orchestrateWonderTutor(params: {
     existingAnnotations: [...activeExistingAnnotations, ...annotationsToAdd],
     existingTeachingCards: [...existingTeachingCards, ...teachingCardsToAdd],
     theme,
+    topicPedagogy: params.learnerProfile && params.topicExposure
+      ? { profile: params.learnerProfile, ...params.topicExposure } : undefined,
   });
 
   // Annotate basePed outputs with semantic parent_node_id + granularity
@@ -1254,13 +1328,13 @@ export function orchestrateWonderTutor(params: {
   const maxBatchErrors = Math.max(4, budget + 2);
 
   const scheduledAnns: WonderAnnotation[] = [];
-  const deferredActions: WonderBoardAction[] = [...(board.deferredActions ?? [])].slice(-12);
+  const deferredActions: WonderBoardAction[] = [];
 
   errorAndFeedbackAnns.forEach((ann, idx) => {
-    const isDeferred =
+    const isDeferred = board.aiMode !== 'review' && (
       guidanceLevel === 'beginner_friendly' && idx >= 1 && ann.severity === 'error'
         ? true
-        : idx >= maxBatchErrors && ann.severity === 'error';
+        : idx >= maxBatchErrors && ann.severity === 'error');
 
     const action = makeValidatedAction({
       actionId: `act_${ann.annotation_id}`,
@@ -1368,6 +1442,9 @@ export function mapSpatialTeachingActionToAnnotation(params: {
   if (act.type === 'WAIT') {
     return { status: 'WAIT' };
   }
+  if (act.type === 'PRAISE') {
+    return { status: 'WAIT' };
+  }
   if (act.type === 'RETRACT_ANNOTATION') {
     return { status: 'RETRACT', retractRegionId: act.regionId };
   }
@@ -1398,20 +1475,15 @@ export function mapSpatialTeachingActionToAnnotation(params: {
 
   const theme = WONDER_BOARD_THEMES[params.themeId];
   const isError = act.type === 'MARK_GRAMMAR_ERROR' || act.type === 'WRITE_CORRECTION';
-  const isPraise = act.type === 'PRAISE';
   const isHint = act.type === 'PROVIDE_HINT';
   const severity: WonderAnnotation['severity'] = isError
     ? 'error'
-    : isPraise
-      ? 'praise'
-      : isHint
+    : isHint
         ? 'gentle'
         : 'info';
   const accentColor = isError
     ? theme.aiCorrectionHex
-    : isPraise
-      ? theme.aiPositiveHex
-      : isHint
+    : isHint
         ? theme.aiSuggestionHex
         : theme.aiSupportHex;
 
@@ -1446,9 +1518,7 @@ export function mapSpatialTeachingActionToAnnotation(params: {
     arrow_path: placement.arrow,
     annotation_type: isError
       ? 'grammar_correction'
-      : isPraise
-        ? 'positive_feedback'
-        : isHint
+      : isHint
           ? 'hint'
           : 'explanation',
     linguistic_category: act.semanticTarget === 'character' ? 'hangul_shape' : 'naturalness',
@@ -1458,7 +1528,7 @@ export function mapSpatialTeachingActionToAnnotation(params: {
     explanation: (act.explanation || act.hint || cleanTarget).slice(0, 580),
     hint: act.hint.slice(0, 280),
     visual_style: {
-      shape: isPraise ? 'chalk_tick' : 'scalloped_cloud',
+      shape: 'scalloped_cloud',
       accentColor,
     },
     placement_preference: placement.placement,

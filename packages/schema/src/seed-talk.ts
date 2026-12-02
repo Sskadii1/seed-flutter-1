@@ -54,6 +54,10 @@ export interface TalkDiagnosticsSnapshot {
   outboundPcmSampleRate: number;
   inboundPcmSampleRate: number;
   outboundAudioBytes: number;
+  pcmFramesSent?: number;
+  pcmFramesDropped?: number;
+  providerTurnsCompleted?: number;
+  distinctFinalUserTurns?: number;
   inboundAudioBytes: number;
   audioChunksReceived: number;
   audioChunksPlayed: number;
@@ -64,6 +68,7 @@ export interface TalkDiagnosticsSnapshot {
   inputTranscriptionSeen: boolean;
   outputTranscriptionSeen: boolean;
   deepSeekTaskCount: number;
+  providerToolRequests?: number;
   reconnectCount: number;
   lastProviderError: string | null;
   usageMetadata: {

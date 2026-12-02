@@ -136,6 +136,32 @@ test('En-2: English grammar & Vietnamese L1 error detection pinpoints exact span
   }
 });
 
+test('English printed stroke fixtures preserve individual words, case, spacing and line provenance', () => {
+  const boardId = 'en-printed-fixtures';
+  const words = ['go', 'jo', 'Jo', 'cat', 'dog', 'book', 'milk', 'school'];
+  for (const [index, word] of words.entries()) {
+    const strokes = makeFreehandLatinWordStrokes(word, boardId, 80 + index * 11, 100);
+    const result = recognizeFreehandLatinCluster(strokes, true);
+    assert.equal(result?.text.toLowerCase(), word.toLowerCase(), word);
+    if (word === 'jo' || word === 'Jo') assert.equal(result?.text, word);
+  }
+  const clusters = [
+    makeFreehandLatinWordStrokes('cat', boardId, 65, 100),
+    makeFreehandLatinWordStrokes('go', boardId, 230, 100),
+    makeFreehandLatinWordStrokes('dog', boardId, 65, 260),
+    makeFreehandLatinWordStrokes('cat', boardId, 255, 260),
+  ];
+  const strokes = clusters.flatMap((cluster, index) => cluster.map((stroke) => ({ ...stroke, id: `${index}:${stroke.id}` })));
+  const regions = recognizeHandwritingRegions(strokes, boardId, 1, { targetLanguage: 'en' });
+  assert.deepEqual(regions.map((region) => region.recognizedText.toLowerCase()), ['cat go', 'dog cat']);
+  assert.equal(new Set(regions.flatMap((region) => region.strokeIds)).size, strokes.length);
+  for (const region of regions) {
+    const [wordA, wordB] = region.spans;
+    assert.ok(wordA.strokeIds.length && wordB.strokeIds.length);
+    assert.ok(wordA.strokeIds.every((id) => !wordB.strokeIds.includes(id)));
+  }
+});
+
 test('En-3: Valid English sentence emits positive Great job! praise with zero errors', () => {
   const board = createEmptyWonderBoard('b_en3', 'English');
   board.targetLanguage = 'en';

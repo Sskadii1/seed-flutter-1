@@ -1,15 +1,10 @@
 import type { SpeakerId, SpeakingRate } from '@seed/schema';
 
-interface SpeechPreset {
-  pitch: number;
-  labelVi: string;
-}
-
-const SPEAKER_PRESETS: Record<SpeakerId, SpeechPreset> = {
-  female_seoul_1: { pitch: 1.18, labelVi: 'Nữ Seoul 1' },
-  male_seoul_1: { pitch: 0.85, labelVi: 'Nam Seoul 1' },
-  female_seoul_2: { pitch: 1.28, labelVi: 'Nữ Seoul 2' },
-  male_busan_1: { pitch: 0.78, labelVi: 'Nam Busan 1' },
+const PITCH_VALUES: Record<SpeakerId, number> = {
+  female_seoul_1: 1.18,
+  male_seoul_1: 0.85,
+  female_seoul_2: 1.28,
+  male_busan_1: 0.78,
 };
 
 const RATE_VALUES: Record<SpeakingRate, number> = {
@@ -18,16 +13,13 @@ const RATE_VALUES: Record<SpeakingRate, number> = {
   fast: 1.22,
 };
 
-export function describeSpeakerVariant(speakerId: SpeakerId, rate: SpeakingRate): string {
-  const sp = SPEAKER_PRESETS[speakerId];
+function describeSpeakerVariant(rate: SpeakingRate): string {
   const rateVi = rate === 'slow' ? 'Chậm' : rate === 'fast' ? 'Nhanh' : 'Vừa';
-  return `${sp.labelVi} • ${rateVi}`;
+  return `Giọng tổng hợp • ${rateVi}`;
 }
 
 /**
- * Plays Korean speech via Web Speech API on Web (ko-KR) with multi-speaker pitch
- * and rate modulation for HVPT drills. Safely degrades on headless/native shells
- * until expo-speech or pre-recorded CDN MP3s are attached.
+ * Plays a Korean system voice with pitch and rate presets when available.
  */
 export function speakKorean(
   text: string,
@@ -35,7 +27,7 @@ export function speakKorean(
 ): { supported: boolean; description: string } {
   const speakerId = options?.speakerId ?? 'female_seoul_1';
   const rate = options?.rate ?? 'normal';
-  const description = describeSpeakerVariant(speakerId, rate);
+  const description = describeSpeakerVariant(rate);
 
   if (typeof globalThis !== 'undefined' && 'speechSynthesis' in globalThis) {
     try {
@@ -48,15 +40,13 @@ export function speakKorean(
       if (UtteranceCtor) {
         const utterance = new UtteranceCtor(text);
         utterance.lang = 'ko-KR';
-        utterance.pitch = SPEAKER_PRESETS[speakerId].pitch;
+        utterance.pitch = PITCH_VALUES[speakerId];
         utterance.rate = RATE_VALUES[rate];
         const voices = synth.getVoices();
-        const krVoice = voices.find((v) => v.lang.toLowerCase().startsWith('ko'));
-        if (options?.onSpoken && !krVoice) return { supported: false, description };
+        const krVoice = voices.find((v) => v.localService && v.lang.toLowerCase().startsWith('ko'));
+        if (!krVoice) return { supported: false, description };
         if (options?.onSpoken) utterance.onend = options.onSpoken;
-        if (krVoice) {
-          utterance.voice = krVoice;
-        }
+        utterance.voice = krVoice;
         synth.speak(utterance);
         return { supported: true, description };
       }

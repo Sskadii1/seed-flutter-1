@@ -4,12 +4,15 @@ import type {
   TalkProviderId,
   TalkSessionState,
 } from '@seed/schema';
+import { TOPIC_TALK_PRACTICE } from './talk-evidence-boundary';
 
 export interface VoicePromptBuildInput {
   provider: TalkProviderId;
   preferences: TalkLearnerPreferences;
   memory: TalkLearningMemory;
   activeTopic?: string;
+  introducedCurriculum?: readonly string[];
+  missionGuidance?: string;
   recentReferentSummary?: string;
   eloRating?: number;
 }
@@ -31,6 +34,7 @@ const GEMINI_LIVE_V3_INSTRUCTIONS = [
   'Recognize when learners correct themselves mid-utterance and avoid redundantly explaining resolved mistakes.',
   'Never blame the learner for uncertain audio recognition. Never invent pronunciation scores, phoneme percentages, or backend results.',
   'Respect requests to wait, slow down, speed up, repeat, explain more clearly, change languages, or adjust correction intensity.',
+  'For material already introduced, invite unaided recall before giving an answer. If a learner asks for help, give the smallest useful cue, then fade support on a different example. Explain directly on request, and treat modeled repetition as practice.',
   'Maintain a single coherent speaking voice. You are transparently an AI tutor, not a human pretending to be a real person.',
 ];
 
@@ -84,16 +88,22 @@ export function buildSeedTalkVoicePrompt(input: VoicePromptBuildInput): string {
   const verifiedDifficulties = Object.values(input.memory.recurringDifficulties)
     .filter((d) => d.occurrences > d.resolvedCount)
     .slice(0, 3)
-    .map((d) => `${d.conceptId}: ${d.summaryVi}`);
+    .map((d) => d.summaryVi);
   if (verifiedDifficulties.length > 0) {
     sections.push(
       `Verified learner memory (weave in naturally, never quiz relentlessly): ${verifiedDifficulties.join('; ')}.`
     );
   }
 
-  if (input.activeTopic && input.activeTopic !== 'free_speech') {
+  if (input.activeTopic === TOPIC_TALK_PRACTICE) {
+    sections.push('The learner opted into a short topic-particle practice. Invite them to introduce one person and contrast one detail. Accept different valid Korean responses, allow a pause and return to conversation on request.');
+  } else if (input.activeTopic && input.activeTopic !== 'free_speech') {
     sections.push(`Current conversation topic: ${input.activeTopic}.`);
   }
+  if (input.introducedCurriculum?.length) {
+    sections.push(`Previously introduced material includes ${input.introducedCurriculum.join(', ')}. Use it when relevant to the current conversation. The learner may choose any topic.`);
+  }
+  if (input.missionGuidance) sections.push(input.missionGuidance);
   if (input.recentReferentSummary) {
     sections.push(`Recent taught referent: ${input.recentReferentSummary}.`);
   }

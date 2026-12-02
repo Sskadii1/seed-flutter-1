@@ -1,0 +1,221 @@
+[
+  {
+    "origin": "http://127.0.0.1:4173",
+    "bundle": "http://127.0.0.1:4173/_expo/static/js/web/index-7c131a82a4f8dd812301ef68b162fa2f.js",
+    "workers": 0,
+    "hasTestBoard": false,
+    "allowCloud": false,
+    "savedGateway": false,
+    "persistedBoardsV2": false,
+    "endpointOrigin": "http://127.0.0.1:4173",
+    "targetLanguage": "ko",
+    "recognitionLanguageMode": "auto",
+    "handwriting": [
+      {
+        "recognizedText": "Hi",
+        "recognitionStatus": "RECOGNIZED",
+        "language": "en",
+        "providerId": "local-freehand-latin",
+        "strokes": 5
+      }
+    ],
+    "strokes": [
+      {
+        "points": 3,
+        "bbox": {
+          "minX": 146.6685,
+          "minY": 128.6685,
+          "maxX": 154.3315,
+          "maxY": 221.3315,
+          "width": 7.663000000000011,
+          "height": 92.66300000000001
+        }
+      },
+      {
+        "points": 3,
+        "bbox": {
+          "minX": 190.6685,
+          "minY": 126.6685,
+          "maxX": 199.3315,
+          "maxY": 220.3315,
+          "width": 8.663000000000011,
+          "height": 93.66300000000001
+        }
+      },
+      {
+        "points": 3,
+        "bbox": {
+          "minX": 146.6685,
+          "minY": 168.6685,
+          "maxX": 198.3315,
+          "maxY": 178.3315,
+          "width": 51.66300000000001,
+          "height": 9.663000000000011
+        }
+      },
+      {
+        "points": 3,
+        "bbox": {
+          "minX": 203.6685,
+          "minY": 193.6685,
+          "maxX": 211.3315,
+          "maxY": 222.3315,
+          "width": 7.663000000000011,
+          "height": 28.66300000000001
+        }
+      },
+      {
+        "points": 2,
+        "bbox": {
+          "minX": 209.6685,
+          "minY": 162.6685,
+          "maxX": 216.3315,
+          "maxY": 170.3315,
+          "width": 6.663000000000011,
+          "height": 7.663000000000011
+        }
+      }
+    ],
+    "spatial": [
+      {
+        "target": "아",
+        "span": {
+          "start": 0,
+          "end": 1
+        },
+        "strokes": 3,
+        "grounded": true,
+        "cloud": true,
+        "marker": false,
+        "connector": true,
+        "note": true,
+        "placementReason": "CLOUD",
+        "markerInkOverlap": false
+      },
+      {
+        "target": "am agree",
+        "span": {
+          "start": 2,
+          "end": 10
+        },
+        "strokes": 7,
+        "grounded": true,
+        "cloud": false,
+        "marker": true,
+        "connector": false,
+        "note": true,
+        "placementReason": "GROUNDED_MARKER",
+        "markerBounds": {
+          "minX": 95.54399108886719,
+          "maxX": 236.84791564941406,
+          "minY": 368.8315,
+          "maxY": 371.8315,
+          "width": 141.30392456054688,
+          "height": 3
+        },
+        "markerInkOverlap": false
+      },
+      {
+        "target": "go to home",
+        "span": {
+          "start": 15,
+          "end": 25
+        },
+        "strokes": 8,
+        "grounded": true,
+        "cloud": false,
+        "marker": true,
+        "connector": false,
+        "note": true,
+        "placementReason": "GROUNDED_MARKER",
+        "markerBounds": {
+          "minX": 327.8318634033203,
+          "maxX": 493.51979064941406,
+          "minY": 368.8315,
+          "maxY": 371.8315,
+          "width": 165.68792724609375,
+          "height": 3
+        },
+        "markerInkOverlap": false
+      }
+    ]
+  },
+  {
+    "origin": "http://localhost:4173",
+    "bundle": "http://localhost:4173/_expo/static/js/web/index-7c131a82a4f8dd812301ef68b162fa2f.js",
+    "workers": 0,
+    "hasTestBoard": false,
+    "allowCloud": false,
+    "savedGateway": false,
+    "persistedBoardsV2": false,
+    "endpointOrigin": "http://localhost:4173",
+    "targetLanguage": "ko",
+    "recognitionLanguageMode": "auto",
+    "handwriting": [
+      {
+        "recognizedText": "Hi",
+        "recognitionStatus": "RECOGNIZED",
+        "language": "en",
+        "providerId": "local-freehand-latin",
+        "strokes": 5
+      }
+    ],
+    "strokes": [
+      {
+        "points": 3,
+        "bbox": {
+          "minX": 146.6685,
+          "minY": 127.71395593261718,
+          "maxX": 153.85423559570313,
+          "maxY": 179.3315,
+          "width": 7.185735595703136,
+          "height": 51.61754406738282
+        }
+      },
+      {
+        "points": 3,
+        "bbox": {
+          "minX": 169.6685,
+          "minY": 128.6685,
+          "maxX": 177.37694067382813,
+          "maxY": 180.80876440429688,
+          "width": 7.708440673828136,
+          "height": 52.140264404296886
+        }
+      },
+      {
+        "points": 3,
+        "bbox": {
+          "minX": 146.6685,
+          "minY": 149.57758813476562,
+          "maxX": 176.85423559570313,
+          "maxY": 157.80876440429688,
+          "width": 30.185735595703136,
+          "height": 8.231176269531261
+        }
+      },
+      {
+        "points": 3,
+        "bbox": {
+          "minX": 179.60032373046874,
+          "minY": 162.64576440429687,
+          "maxX": 186.78605932617188,
+          "maxY": 180.80876440429688,
+          "width": 7.185735595703136,
+          "height": 18.16300000000001
+        }
+      },
+      {
+        "points": 2,
+        "bbox": {
+          "minX": 182.73667626953124,
+          "minY": 146.44123559570312,
+          "maxX": 189.39967626953126,
+          "maxY": 153.62694067382813,
+          "width": 6.663000000000011,
+          "height": 7.185705078125011
+        }
+      }
+    ]
+  }
+]

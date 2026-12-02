@@ -1,0 +1,224 @@
+{
+  "timings": [
+    {
+      "label": "A01_small",
+      "cloudMs": 600,
+      "pauseAfterCloudMs": 70,
+      "arrowMs": 200,
+      "pauseBeforeExplMs": 70,
+      "corrMs": 450,
+      "explMs": 969,
+      "totalAnimMs": 2359,
+      "queueMultiplier": 1,
+      "speedFactor": 1,
+      "startedAtMs": 1796221924097,
+      "cloudDoneAtMs": 1796221924746,
+      "actualCloudMs": 649
+    },
+    {
+      "label": "A02_medium",
+      "cloudMs": 1262,
+      "pauseAfterCloudMs": 70,
+      "arrowMs": 200,
+      "pauseBeforeExplMs": 70,
+      "corrMs": 450,
+      "explMs": 969,
+      "totalAnimMs": 3021,
+      "queueMultiplier": 1,
+      "speedFactor": 1,
+      "startedAtMs": 1796221924795,
+      "cloudDoneAtMs": 1796221926099,
+      "actualCloudMs": 1304
+    },
+    {
+      "label": "A03_large",
+      "cloudMs": 1800,
+      "pauseAfterCloudMs": 70,
+      "arrowMs": 200,
+      "pauseBeforeExplMs": 70,
+      "corrMs": 450,
+      "explMs": 969,
+      "totalAnimMs": 3559,
+      "queueMultiplier": 1,
+      "speedFactor": 1,
+      "startedAtMs": 1796221926148,
+      "cloudDoneAtMs": 1796221928031,
+      "actualCloudMs": 1883
+    }
+  ],
+  "zooms": [
+    {
+      "zoom": 0.45,
+      "strokeWidth": 5.71,
+      "corrSize": 46,
+      "explSize": 30,
+      "explScreenSize": 13.500000536441803,
+      "devicePixelRatio": 1,
+      "explWorldBox": {
+        "width": 364.4444580078125,
+        "height": 46.666656494140625
+      },
+      "explScreenBox": {
+        "width": 164,
+        "height": 21
+      },
+      "explOutsideCanvas": false
+    },
+    {
+      "zoom": 0.75,
+      "strokeWidth": 4.1,
+      "corrSize": 32,
+      "explSize": 21,
+      "explScreenSize": 15.75,
+      "devicePixelRatio": 1,
+      "explWorldBox": {
+        "width": 399.395751953125,
+        "height": 30.666656494140625
+      },
+      "explScreenBox": {
+        "width": 299.54681396484375,
+        "height": 22.999969482421875
+      },
+      "explOutsideCanvas": false
+    },
+    {
+      "zoom": 1,
+      "strokeWidth": 3.4,
+      "corrSize": 26,
+      "explSize": 17,
+      "explScreenSize": 17,
+      "devicePixelRatio": 1,
+      "explWorldBox": {
+        "width": 322.46875,
+        "height": 26
+      },
+      "explScreenBox": {
+        "width": 322.46875,
+        "height": 26
+      },
+      "explOutsideCanvas": false
+    },
+    {
+      "zoom": 1.5,
+      "strokeWidth": 3.07,
+      "corrSize": 23,
+      "explSize": 15,
+      "explScreenSize": 22.5,
+      "devicePixelRatio": 1,
+      "explWorldBox": {
+        "width": 426.375,
+        "height": 22.666656494140625
+      },
+      "explScreenBox": {
+        "width": 639.5625,
+        "height": 33.99993896484375
+      },
+      "explOutsideCanvas": false
+    },
+    {
+      "zoom": 2,
+      "strokeWidth": 2.89,
+      "corrSize": 21,
+      "explSize": 15,
+      "explScreenSize": 30,
+      "devicePixelRatio": 1,
+      "explWorldBox": {
+        "width": 426.375,
+        "height": 22.499984741210938
+      },
+      "explScreenBox": {
+        "width": 852.75,
+        "height": 45
+      },
+      "explOutsideCanvas": false
+    }
+  ],
+  "checks": {
+    "fontLoaded": {
+      "preEpoch": 3,
+      "epoch": 3,
+      "tspanCount": 56,
+      "families": [
+        "'Gaegu', 'Noto Sans KR', sans-serif",
+        "'Playpen Sans', 'Be Vietnam Pro', sans-serif",
+        "'Be Vietnam Pro', 'Noto Sans KR', sans-serif"
+      ],
+      "cloudsClosed": [
+        "1.00",
+        "1.00",
+        "1.00"
+      ]
+    },
+    "queueAndInkDuringAnim": {
+      "timings": {
+        "mix_ann_11_0": {
+          "cloudMs": 358,
+          "pauseAfterCloudMs": 39,
+          "arrowMs": 110,
+          "pauseBeforeExplMs": 39,
+          "corrMs": 223,
+          "explMs": 302,
+          "totalAnimMs": 1071,
+          "queueMultiplier": 0.55,
+          "speedFactor": 1,
+          "startedAtMs": 1796221928165,
+          "cloudDoneAtMs": 1796221928665,
+          "actualCloudMs": 500,
+          "actualTextMs": 867
+        },
+        "mix_ann_11_1": {
+          "cloudMs": 717,
+          "pauseAfterCloudMs": 55,
+          "arrowMs": 156,
+          "pauseBeforeExplMs": 55,
+          "corrMs": 316,
+          "explMs": 400,
+          "totalAnimMs": 1699,
+          "queueMultiplier": 0.78,
+          "speedFactor": 1,
+          "startedAtMs": 1796221929566,
+          "cloudDoneAtMs": 1796221930397,
+          "actualCloudMs": 831,
+          "actualTextMs": 1131
+        },
+        "mix_ann_11_2": {
+          "cloudMs": 752,
+          "pauseAfterCloudMs": 55,
+          "arrowMs": 156,
+          "pauseBeforeExplMs": 55,
+          "corrMs": 351,
+          "explMs": 466,
+          "totalAnimMs": 1835,
+          "queueMultiplier": 0.78,
+          "speedFactor": 1,
+          "startedAtMs": 1796221931568,
+          "cloudDoneAtMs": 1796221932328,
+          "actualCloudMs": 760,
+          "actualTextMs": 1238
+        },
+        "mix_ann_11_3": {
+          "cloudMs": 981,
+          "pauseAfterCloudMs": 70,
+          "arrowMs": 200,
+          "pauseBeforeExplMs": 70,
+          "corrMs": 540,
+          "explMs": 417,
+          "totalAnimMs": 2278,
+          "queueMultiplier": 1,
+          "speedFactor": 1,
+          "startedAtMs": 1796221933606,
+          "cloudDoneAtMs": 1796221934632,
+          "actualCloudMs": 1026,
+          "actualTextMs": 1462
+        }
+      },
+      "strokes": 5,
+      "completed": 4
+    },
+    "reducedMotion": true,
+    "reloadPreserved": {
+      "annotations": 1,
+      "strokes": 1
+    }
+  }
+}

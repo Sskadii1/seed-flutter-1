@@ -8,6 +8,7 @@ import {
 } from '@seed/schema';
 import { attachParticle, normalizeKoreanAnswer } from './hangul';
 import { autoGradeAttempt, MS_PER_DAY, retrievability } from './fsrs';
+import { TOPIC_PARTICLE_TASK_ID } from './concept-catalogue';
 
 export type ExerciseSubmission =
   | { kind: 'option'; optionId: string }
@@ -117,6 +118,10 @@ export function checkExerciseCorrectness(
     case 'hvpt_minimal_pair':
     case 'vocab_mcq':
     case 'context_cloze':
+      if (ex.type === 'context_cloze' && ex.id === TOPIC_PARTICLE_TASK_ID && submission.kind === 'text') {
+        const target = ex.options.find((option) => option.id === ex.targetOptionId);
+        return { isCorrect: Boolean(target && matchesTopicParticle(submission.text, target.text)) };
+      }
       return {
         isCorrect: submission.kind === 'option' && submission.optionId === ex.targetOptionId,
       };
@@ -163,6 +168,10 @@ export function checkExerciseCorrectness(
       return { isCorrect: res.ok, customHint: res.customHint, ungraded: res.ungraded };
     }
   }
+}
+
+export function matchesTopicParticle(input: string, expected: string): boolean {
+  return input.normalize('NFC').trim() === expected;
 }
 
 /**

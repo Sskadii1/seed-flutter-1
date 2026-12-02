@@ -1,4 +1,4 @@
-import { corsHeaders, jsonResponse } from '../_shared.mjs';
+import { corsHeaders, jsonResponse, resolveTextUpstreams } from '../_shared.mjs';
 
 export function OPTIONS() {
   return new Response(null, { status: 204, headers: corsHeaders() });
@@ -12,6 +12,7 @@ export async function GET() {
   return jsonResponse({
     ok: true,
     providers: { deepseek, gemini, openai },
+    tutorModels: Object.fromEntries(resolveTextUpstreams().map((entry) => [entry.providerId.split('-')[0], entry.model])),
     visionModels: {
       deepseek: deepseek
         ? (process.env.DEEPSEEK_VISION_MODEL ?? process.env.DEEPSEEK_MODEL ?? 'deepseek-flash').trim()

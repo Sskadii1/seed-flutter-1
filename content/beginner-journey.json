@@ -1,0 +1,79 @@
+{
+  "soundLab": {
+    "id": "sound-eo-o",
+    "titleVi": "Nghe phân biệt 어 và 오",
+    "introVi": "Nhìn chữ khi nghe hai âm mẫu. Môi thả khi nói 어, tròn hơn khi nói 오. Sau đó nghe một âm và chọn chữ.",
+    "taskId": "u0-l1-ex1",
+    "prerequisites": [],
+    "stimulusIds": ["seed-ko-eo-v1", "seed-ko-o-v1"],
+    "source": { "origin": "seed-phase4", "rights": "ORIGINAL_SEED", "status": "NEEDS_LINGUISTIC_REVIEW", "version": "seed-sound-eo-o-v1" }
+  },
+  "stimuli": [
+    { "id": "seed-ko-eo-v1", "ko": "어", "target": "ㅓ", "conceptId": "p-vowel-eo-o", "asset": "/seed-audio/eo.wav", "sha256": "68365fc1e9e002351d3c92f0a7562ffaf39f3c725e106b3fc14e066613222dad" },
+    { "id": "seed-ko-o-v1", "ko": "오", "target": "ㅗ", "conceptId": "p-vowel-eo-o", "asset": "/seed-audio/o.wav", "sha256": "3314cb57296190ab539bfbae6f7dc5f889195f22fcf607dd4f157bec76dead74" },
+    { "id": "seed-ko-eu-v1", "ko": "으", "target": "ㅡ", "conceptId": "p-vowel-eu-u", "asset": "/seed-audio/eu.wav", "sha256": "ec2555f5815e2af489b7b2a4205d2fc34daf3db72f5b7d2b206668413ad19a78" },
+    { "id": "seed-ko-u-v1", "ko": "우", "target": "ㅜ", "conceptId": "p-vowel-eu-u", "asset": "/seed-audio/u.wav", "sha256": "db3dbd103ea443b02ccb51a836645fc40e80beb018011126e8e5597de5663141" }
+  ],
+  "stimulusSource": {
+    "speakerId": "espeak-ng-ko-default",
+    "method": "synthetic-tts",
+    "generator": "eSpeak NG through espeakng-loader 0.2.4, ko voice, rate 145",
+    "rights": "ORIGINAL_SEED",
+    "register": "Âm tiết riêng, giọng tổng hợp tiếng Hàn",
+    "validation": "PILOT_PLAYBACK_ONLY",
+    "split": "training"
+  },
+  "missions": [
+    {
+      "id": "mission-u1-friend",
+      "objectiveId": "objective-mission-u1-friend",
+      "titleVi": "Gặp bạn mới",
+      "scenarioVi": "Hai người gặp nhau ở bàn đăng ký một buổi học. Bạn có thể dùng tên hư cấu.",
+      "objectiveVi": "Mở lời chào và trao đổi thông tin giới thiệu.",
+      "prerequisites": ["u1-l1", "u1-l2", "u1-l3"],
+      "conceptIds": ["g-greeting-hello", "intro-identity", "g-copula-ieyo-yeyo"],
+      "skill": "spoken-production",
+      "tutorRoleVi": "Bạn học mới, hỏi từng ý rồi phản hồi tự nhiên.",
+      "learnerRoleVi": "Người đến lớp, có thể hỏi lại hoặc xin giải thích bằng tiếng Việt.",
+      "assistanceVi": "Cho phép gợi một từ, nhắc câu mẫu theo yêu cầu hoặc phản hồi bằng tiếng Việt.",
+      "progressionVi": "Chào, hỏi hoặc giới thiệu tên, rồi trao đổi một thông tin về quốc tịch hoặc nghề. Có thể đổi thứ tự theo cuộc nói chuyện.",
+      "criteria": [
+        { "id": "greeting", "labelVi": "Tôi đã chào." },
+        { "id": "name", "labelVi": "Tôi đã hỏi hoặc giới thiệu tên." },
+        { "id": "detail", "labelVi": "Tôi đã nói hoặc trả lời về một thông tin cá nhân hư cấu." }
+      ],
+      "rubricVi": "Đạt mục đích khi người đối thoại hiểu lời chào, tên và một thông tin phụ. Xem riêng register và hình thái vị ngữ.",
+      "rubricVersion": "seed-mission-friend-v1",
+      "alternatives": ["안녕하세요.", "저는 민지예요.", "제 이름은 민지예요.", "베트남 사람이에요.", "학생이에요."],
+      "vocabulary": ["이름", "학생", "베트남"],
+      "introducedGrammarVi": "Chào lịch sự, 은/는 khi chủ đề đã rõ, 이에요/예요 và câu hỏi xác nhận tên.",
+      "transferVi": "Gặp một người khác tại thư viện, chọn cách mở lời và hỏi một thông tin khác.",
+      "source": { "origin": "seed-phase4", "rights": "ORIGINAL_SEED", "status": "NEEDS_LINGUISTIC_REVIEW", "version": "mission-u1-friend-v1" }
+    },
+    {
+      "id": "mission-u2-classroom",
+      "objectiveId": "objective-mission-u2-classroom",
+      "titleVi": "Đồ vật thất lạc trong lớp",
+      "scenarioVi": "Bạn đang cầm bút chì. Người đối thoại giữ một quyển sách. Một chiếc đồng hồ ở xa cả hai.",
+      "objectiveVi": "Hỏi tên và chỉ một đồ vật trong tình huống có vị trí rõ.",
+      "prerequisites": ["pilot-u2-classroom", "pilot-u2-object-question", "pilot-u2-object-determiner"],
+      "conceptIds": ["g-pointing-object", "g-object-question", "g-object-determiner"],
+      "skill": "spoken-production",
+      "tutorRoleVi": "Bạn học đang giữ quyển sách, cung cấp vị trí bằng lời khi cần.",
+      "learnerRoleVi": "Người tìm đồ, hỏi tên hoặc xác nhận đồ vật.",
+      "assistanceVi": "Có thể hỏi lại vị trí hoặc xin từ vựng bằng tiếng Việt.",
+      "progressionVi": "Xác định vật cần hỏi, hỏi tên, rồi kiểm tra một vật khác. Chỉ thêm sở hữu hay tồn tại khi mục đó đã học.",
+      "criteria": [
+        { "id": "ask", "labelVi": "Tôi đã hỏi đồ vật là gì." },
+        { "id": "identify", "labelVi": "Tôi đã gọi tên một đồ vật dựa trên vị trí đã nêu." }
+      ],
+      "rubricVi": "Đánh giá định danh theo vị trí đã nói. Khi vị trí chưa rõ, hỏi lại. Chấp nhận câu lịch sự và cách tỉnh lược có ngữ cảnh.",
+      "rubricVersion": "seed-mission-classroom-v1",
+      "alternatives": ["이건 뭐예요?", "이거는 연필이에요.", "그건 책이에요.", "저거는 시계예요."],
+      "vocabulary": ["연필", "책", "시계"],
+      "introducedGrammarVi": "이거/그거/저거, 이/그/저 trước danh từ và câu hỏi 뭐예요.",
+      "transferVi": "Đổi chỗ chiếc đồng hồ và thêm một chiếc ghế. Hỏi về đồ vật mới theo vị trí đã mô tả.",
+      "source": { "origin": "seed-phase4", "rights": "ORIGINAL_SEED", "status": "NEEDS_LINGUISTIC_REVIEW", "version": "mission-u2-classroom-v1" }
+    }
+  ]
+}

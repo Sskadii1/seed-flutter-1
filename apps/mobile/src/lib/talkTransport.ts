@@ -20,6 +20,7 @@ import {
   makeTalkId,
   approveTalkToolActions,
   createTalkTranscriptTracker,
+  type TalkTranscription,
 } from '@seed/learning-engine';
 import { TalkAudioEngine, encodeWavFromPcm16 } from './talkAudioEngine';
 
@@ -313,7 +314,7 @@ export interface TalkTransportEvents {
   onReconnecting?: () => void;
   onSubtitle: (entry: TalkSubtitleEntry) => void;
   onUserTurnTranscript: (text: string, confidence: number | null, turnId: string, revision: number) => void;
-  onAiAudioStarted: (responseId?: string) => void;
+  onAiAudioStarted: (responseId?: string, firstAudioMs?: number, endOfTurnToAudioMs?: number) => void;
   onAiAudioFinished: () => void;
   onBargeInDetected: (cancelMs: number) => void;
   onPedagogyResult: (actions: TalkPedagogicalAction[], events: TalkLearningEvent[], backendMs: number, tokensUsed: number) => void;
@@ -329,6 +330,9 @@ export interface LiveTalkTransport {
     memory: TalkLearningMemory;
     eloRating: number;
     getSession: () => TalkSessionState;
+    teachingTopic?: string;
+    introducedCurriculum?: readonly string[];
+    missionGuidance?: string;
     events: TalkTransportEvents;
   }): Promise<void>;
   updatePreferences(preferences: TalkLearnerPreferences, memory: TalkLearningMemory, eloRating: number): void;
@@ -355,6 +359,15 @@ export function computeLatencyPercentiles(samplesMs: number[]): {
 // Gemini 3.8 Live Native Audio WebSocket Transport (Primary Architecture A)
 // ---------------------------------------------------------------------------
 
+type GeminiInputTranscription = TalkTranscription & { startOffset?: string; endOffset?: string };
+
+function audioOffsetNs(value: string | undefined): number | undefined {
+  const match = typeof value === 'string' ? /^(\d+)(?:\.(\d{1,9}))?s$/.exec(value) : null;
+  if (!match) return undefined;
+  const offset = Number(match[1]) * 1e9 + Number((match[2] ?? '').padEnd(9, '0'));
+  return Number.isSafeInteger(offset) ? offset : undefined;
+}
+
 export class GeminiLiveTalkTransport implements LiveTalkTransport {
   readonly provider: TalkProviderId = 'gemini_live';
   readonly transportMode: TalkTransportMode = 'full_duplex_websocket';
@@ -369,9 +382,16 @@ export class GeminiLiveTalkTransport implements LiveTalkTransport {
   private resumptionHandle: string | null = null;
   private interruptCount = 0;
   private deepSeekTasks = 0;
+  private providerToolRequests = 0;
   private inputAudioVerified = false;
   private outputAudioVerified = false;
   private lastParams: Parameters<LiveTalkTransport['connect']>[0] | null = null;
+  private connectionAttempt = 0;
+  private sentAudioOnConnection = false;
+  private pcmFramesSent = 0;
+  private pcmFramesDropped = 0;
+  private providerTurnsCompleted = 0;
+  private finalUserTurns = new Set<string>();
 
   constructor(config: TalkGatewayClientConfig) {
     this.config = config;
@@ -379,7 +399,7 @@ export class GeminiLiveTalkTransport implements LiveTalkTransport {
 
   async connect(params: Parameters<LiveTalkTransport['connect']>[0]): Promise<void> {
     this.manualDisconnect = false;
-    this.transcript.invalidate();
+    this.transcript.reset();
     this.lastParams = params;
     this.resumptionHandle = params.getSession().sessionResumptionHandle;
     await this.openSocket(params);
@@ -387,6 +407,9 @@ export class GeminiLiveTalkTransport implements LiveTalkTransport {
 
   private async openSocket(params: Parameters<LiveTalkTransport['connect']>[0]): Promise<void> {
     const t0 = performance.now();
+    const attempt = ++this.connectionAttempt;
+    let inputEndedAt: number | undefined;
+    let firstNativeAudioSeen = false;
     this.setupComplete = false;
     const url = resolveTalkGatewayEndpoint(this.config.gatewayUrl, '/api/talk/session');
     if (!url) {
@@ -408,6 +431,7 @@ export class GeminiLiveTalkTransport implements LiveTalkTransport {
       model: string;
       wsEndpoint: string;
     };
+    if (this.manualDisconnect || attempt !== this.connectionAttempt) return;
     if (!tokenData.tokenName) {
       throw new Error('Gateway did not return Gemini ephemeral tokenName.');
     }
@@ -416,6 +440,8 @@ export class GeminiLiveTalkTransport implements LiveTalkTransport {
     const wsUrl = `${tokenData.wsEndpoint}?access_token=${encodeURIComponent(tokenData.tokenName)}`;
     const ws = new WebSocket(wsUrl);
     this.ws = ws;
+    this.sentAudioOnConnection = false;
+    this.transcript.reset(Boolean(this.resumptionHandle));
 
     const currentConnGen = params.getSession().diagnostics.connectionGeneration + 1;
     params.events.onDiagnosticsPatch?.({
@@ -428,9 +454,11 @@ export class GeminiLiveTalkTransport implements LiveTalkTransport {
 
     await new Promise<void>((resolve, reject) => {
       let settled = false;
+      let received = Promise.resolve();
       const setupTimeout = setTimeout(() => {
         if (!settled) {
           settled = true;
+          ws.close();
           reject(new Error('Gemini Live setupComplete timeout (10s).'));
         }
       }, 10_000);
@@ -458,6 +486,9 @@ export class GeminiLiveTalkTransport implements LiveTalkTransport {
                   preferences: params.preferences,
                   memory: params.memory,
                   eloRating: params.eloRating,
+                  activeTopic: params.teachingTopic,
+                  introducedCurriculum: params.introducedCurriculum,
+                  missionGuidance: params.missionGuidance,
                 }),
               },
             ],
@@ -517,13 +548,19 @@ export class GeminiLiveTalkTransport implements LiveTalkTransport {
           reject(new Error(`Gemini Live closed before setupComplete (code ${ev.code}).`));
           return;
         }
+        if (this.ws !== ws) return;
         this.setupComplete = false;
         if (!this.manualDisconnect) {
           this.scheduleReconnect(params);
         }
       };
 
-      ws.onmessage = async (msgEv) => {
+      ws.onmessage = (msgEv) => {
+        // Blob decoding must preserve socket order. Delegation runs independently of the receive queue.
+        received = received.then(() => readMessage(msgEv)).catch(() => undefined);
+      };
+
+      const readMessage = async (msgEv: MessageEvent) => {
         let rawText = '';
         if (typeof msgEv.data === 'string') {
           rawText = msgEv.data;
@@ -532,6 +569,7 @@ export class GeminiLiveTalkTransport implements LiveTalkTransport {
         } else {
           return;
         }
+        if (this.ws !== ws || ws.readyState !== WebSocket.OPEN || this.manualDisconnect) return;
 
         let msg: {
           setupComplete?: Record<string, unknown>;
@@ -546,14 +584,15 @@ export class GeminiLiveTalkTransport implements LiveTalkTransport {
             interrupted?: boolean;
             turnComplete?: boolean;
             generationComplete?: boolean;
-            inputTranscription?: { text?: string; finished?: boolean };
-            interimInputTranscription?: { text?: string };
+            inputTranscription?: GeminiInputTranscription;
+            interimInputTranscription?: GeminiInputTranscription;
             outputTranscription?: { text?: string };
             modelTurn?: { parts?: Array<{ inlineData?: { data?: string; mimeType?: string }; text?: string }> };
           };
           toolCall?: {
             functionCalls?: Array<{ id: string; name: string; args?: { utterance?: string } }>;
           };
+          voiceActivity?: { type?: string; audioOffset?: string };
         };
 
         try {
@@ -562,6 +601,7 @@ export class GeminiLiveTalkTransport implements LiveTalkTransport {
           return;
         }
 
+        if (!msg || typeof msg !== 'object') return;
         if (msg.setupComplete && !settled) {
           settled = true;
           clearTimeout(setupTimeout);
@@ -572,6 +612,7 @@ export class GeminiLiveTalkTransport implements LiveTalkTransport {
           resolve();
           return;
         }
+        if (!this.setupComplete) return;
 
         if (msg.sessionResumptionUpdate?.resumable && msg.sessionResumptionUpdate.newHandle) {
           this.resumptionHandle = msg.sessionResumptionUpdate.newHandle;
@@ -590,10 +631,8 @@ export class GeminiLiveTalkTransport implements LiveTalkTransport {
           return;
         }
 
-        if (this.ws !== ws) return;
-
         if (msg.serverContent?.interrupted) {
-          this.transcript.invalidate();
+          inputEndedAt = undefined;
           this.generationId += 1;
           this.interruptCount += 1;
           const cancelMs = params.audio.cancelPlayback(this.generationId);
@@ -603,23 +642,40 @@ export class GeminiLiveTalkTransport implements LiveTalkTransport {
             interruptEvents: this.interruptCount,
             ...params.audio.getDiagnostics(),
           });
-          return;
         }
+
+        const activity = msg.voiceActivity;
+        const activityOffset = audioOffsetNs(activity?.audioOffset);
+        if (this.sentAudioOnConnection && activity?.type === 'ACTIVITY_START' && activityOffset !== undefined) {
+          inputEndedAt = undefined;
+          this.transcript.beginActivity(activityOffset);
+        }
+        if (this.sentAudioOnConnection && activity?.type === 'ACTIVITY_END') inputEndedAt = performance.now();
 
         // Auxiliary captions only — never blocks or gates audio playback
         const interim = msg.serverContent?.interimInputTranscription;
         const input = msg.serverContent?.inputTranscription;
         for (const [entry, isInterim] of [[interim, true], [input, false]] as const) {
           if (!entry) continue;
-          const update = this.transcript.observe(entry, isInterim);
+          const start = audioOffsetNs(entry.startOffset);
+          const end = audioOffsetNs(entry.endOffset);
+          const range = start !== undefined && end !== undefined && start < end ? { start, end } : undefined;
+          const update = this.transcript.observe(entry, isInterim, range);
           if (!update) continue;
           params.events.onDiagnosticsPatch?.({ inputTranscriptionSeen: true });
           params.events.onSubtitle({
             id: update.id, speaker: 'learner', rawText: update.text,
             isPartial: !update.final, timestamp: Date.now(),
           });
-          if (update.final) params.events.onUserTurnTranscript(update.text, null, update.id, update.revision);
+          if (update.final) {
+            this.finalUserTurns.add(update.id);
+            params.events.onDiagnosticsPatch?.({ distinctFinalUserTurns: this.finalUserTurns.size });
+            params.events.onUserTurnTranscript(update.text, null, update.id, update.revision);
+          }
         }
+
+        // A packet may carry new learner input alongside an interrupted model response.
+        if (msg.serverContent?.interrupted) return;
 
         const outTx = msg.serverContent?.outputTranscription?.text?.trim();
         if (outTx) {
@@ -635,12 +691,17 @@ export class GeminiLiveTalkTransport implements LiveTalkTransport {
 
         const parts = msg.serverContent?.modelTurn?.parts ?? [];
         for (const p of parts) {
-          if (p.inlineData?.data) {
+          if (p.inlineData?.data && (!p.inlineData.mimeType || /^audio\/pcm(?:;|$)/i.test(p.inlineData.mimeType))) {
             if (!this.outputAudioVerified) {
               this.outputAudioVerified = true;
               params.events.onPreflightChange?.('AUDIO_OUTPUT_VERIFIED');
             }
-            params.events.onAiAudioStarted();
+            const arrivedAt = performance.now();
+            params.events.onAiAudioStarted(undefined,
+              firstNativeAudioSeen ? undefined : Math.round(arrivedAt - t0),
+              inputEndedAt === undefined ? undefined : Math.round(arrivedAt - inputEndedAt));
+            firstNativeAudioSeen = true;
+            inputEndedAt = undefined;
             params.audio.enqueuePcm24kBase64(
               p.inlineData.data,
               this.generationId,
@@ -651,34 +712,41 @@ export class GeminiLiveTalkTransport implements LiveTalkTransport {
         }
 
         if (msg.serverContent?.turnComplete || msg.serverContent?.generationComplete) {
+          if (msg.serverContent.turnComplete) params.events.onDiagnosticsPatch?.({ providerTurnsCompleted: ++this.providerTurnsCompleted });
           params.events.onAiAudioFinished();
           params.events.onDiagnosticsPatch?.(params.audio.getDiagnostics());
         }
 
         const calls = msg.toolCall?.functionCalls ?? [];
-        for (const fc of calls) {
-          this.deepSeekTasks += 1;
-          params.events.onDiagnosticsPatch?.({ deepSeekTaskCount: this.deepSeekTasks });
-          const source = params.getSession();
-          const turn = this.transcript.current();
-          const gen = this.generationId;
-          const hasSource = turn && source.lifecycleIds.userTurnId === turn.id &&
-            fc.args?.utterance?.trim() === turn.text;
-          const delegated = hasSource
-            ? await requestTalkPedagogyDelegation(this.config, source, turn.text)
-            : null;
-          if (this.ws !== ws || ws.readyState !== WebSocket.OPEN) continue;
-          const actions = approveTalkToolActions(
-            delegated?.actions ?? [], source, params.getSession(),
-            Boolean(hasSource && this.transcript.current()?.revision === turn?.revision && gen === this.generationId)
-          );
-          if (delegated && actions.length) {
-            params.events.onPedagogyResult(actions, [], delegated.backendMs, delegated.tokensUsed);
-          }
-          ws.send(JSON.stringify({ toolResponse: { functionResponses: [{
-            id: fc.id, name: fc.name, response: { actions },
-          }] } }));
+        for (const fc of calls) void runTool(fc).catch(() => undefined);
+      };
+
+      const runTool = async (fc: { id: string; name: string; args?: { utterance?: string } }) => {
+        const source = params.getSession();
+        const turn = this.transcript.current();
+        const gen = this.generationId;
+        const hasSource = turn && source.lifecycleIds.userTurnId === turn.id &&
+          fc.args?.utterance?.trim() === turn.text;
+        this.providerToolRequests += 1;
+        if (hasSource) this.deepSeekTasks += 1;
+        params.events.onDiagnosticsPatch?.({
+          providerToolRequests: this.providerToolRequests,
+          deepSeekTaskCount: this.deepSeekTasks,
+        });
+        const delegated = hasSource
+          ? await requestTalkPedagogyDelegation(this.config, source, turn.text)
+          : null;
+        if (this.ws !== ws || ws.readyState !== WebSocket.OPEN) return;
+        const actions = approveTalkToolActions(
+          delegated?.actions ?? [], source, params.getSession(),
+          Boolean(hasSource && this.transcript.current()?.revision === turn?.revision && gen === this.generationId)
+        );
+        if (delegated && actions.length) {
+          params.events.onPedagogyResult(actions, [], delegated.backendMs, delegated.tokensUsed);
         }
+        ws.send(JSON.stringify({ toolResponse: { functionResponses: [{
+          id: fc.id, name: fc.name, response: { actions },
+        }] } }));
       };
     });
   }
@@ -688,7 +756,11 @@ export class GeminiLiveTalkTransport implements LiveTalkTransport {
       onPcm16kChunk: (pcmBase64) => {
         if (!this.setupComplete || !this.ws || this.ws.readyState !== WebSocket.OPEN) return;
         // Backpressure protection: skip frame if socket buffer exceeds 256 KiB
-        if (this.ws.bufferedAmount > 256 * 1024) return;
+        if (this.ws.bufferedAmount > 256 * 1024) {
+          this.pcmFramesDropped += 1;
+          params.events.onDiagnosticsPatch?.({ pcmFramesDropped: this.pcmFramesDropped });
+          return;
+        }
         this.ws.send(
           JSON.stringify({
             realtimeInput: {
@@ -699,6 +771,11 @@ export class GeminiLiveTalkTransport implements LiveTalkTransport {
             },
           })
         );
+        this.sentAudioOnConnection = true;
+        this.pcmFramesSent += 1;
+        if (this.pcmFramesSent === 1 || this.pcmFramesSent % 25 === 0) {
+          params.events.onDiagnosticsPatch?.({ pcmFramesSent: this.pcmFramesSent });
+        }
         if (!this.inputAudioVerified) {
           this.inputAudioVerified = true;
           params.events.onPreflightChange?.('AUDIO_INPUT_VERIFIED');
@@ -719,12 +796,16 @@ export class GeminiLiveTalkTransport implements LiveTalkTransport {
     this.reconnectTimer = setTimeout(async () => {
       this.reconnectTimer = null;
       if (this.manualDisconnect) return;
+      const obsoleteSocket = this.ws;
+      this.ws = null;
+      this.setupComplete = false;
+      this.generationId += 1;
+      params.audio.cancelPlayback(this.generationId);
       try {
-        this.ws?.close();
+        obsoleteSocket?.close();
       } catch {
         // ignore
       }
-      this.ws = null;
       try {
         if (this.lastParams) {
           await this.openSocket(this.lastParams);
@@ -754,7 +835,12 @@ export class GeminiLiveTalkTransport implements LiveTalkTransport {
 
   async disconnect(): Promise<void> {
     this.manualDisconnect = true;
+    this.connectionAttempt += 1;
     this.setupComplete = false;
+    this.transcript.reset();
+    this.lastParams?.events.onDiagnosticsPatch?.({ pcmFramesSent: this.pcmFramesSent, pcmFramesDropped: this.pcmFramesDropped });
+    this.lastParams?.audio.setCallbacks({});
+    this.lastParams = null;
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;

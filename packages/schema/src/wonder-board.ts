@@ -132,6 +132,7 @@ export interface WonderViewport {
 export type WonderAiMode = 'gentle' | 'tutor' | 'discovery' | 'focus' | 'review';
 
 export type WonderTargetLanguage = 'auto' | 'ko' | 'en';
+export type WonderRecognitionLanguageMode = WonderTargetLanguage | 'vi';
 
 export type WonderTeacherState =
   | 'OBSERVING'
@@ -155,6 +156,7 @@ export type WonderStrokeProvenance =
   | 'fixture_sample'
   | 'user_confirmed'
   | 'ai_teaching'
+  | 'rendering_fixture'
   | 'imported';
 
 export type WonderGuidanceLevel =
@@ -279,6 +281,8 @@ export const WonderVisionRecognitionResponseSchema = z.object({
   ]),
   confidence: z.number().min(0).max(1),
   alternatives: z.array(z.string().max(400)).max(6).default([]),
+  script: z.enum(['hangul', 'latin', 'mixed', 'numeric', 'unknown']).default('unknown'),
+  uncertain_character_offsets: z.array(z.number().int().min(0).max(799)).max(60).default([]),
   words: z.array(WonderVisionWordSchema).max(60).default([]),
   rawTranscription: z.string().max(800).optional(),
   normalizedCandidate: z.string().max(800).optional(),
@@ -511,6 +515,12 @@ export interface WonderStroke {
   provenance?: WonderStrokeProvenance;
   /** Optional semantic hint stored only for typed text / test fixtures */
   fixtureHintText?: string;
+  textObjectId?: string;
+  textLineOffset?: number;
+  textLine?: { text: string; offset: number; contentRevision: number };
+  textSpan?: { start: number; end: number };
+  textGlyph?: { text: string; fontSize: number };
+  textObjectSource?: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -550,6 +560,11 @@ export interface WonderRecognitionRegion {
   bbox: WonderBBox;
   recognizedText: string;
   language: WonderLanguage;
+  script?: 'hangul' | 'latin' | 'mixed' | 'numeric' | 'math' | 'unknown';
+  languageCandidates?: WonderLanguage[];
+  textObjectId?: string;
+  textObjectOffset?: number;
+  inputModality?: 'typed' | 'freehand' | 'fixture' | 'confirmed';
   confidence: number;
   completeness: WonderCompleteness;
   recognitionStatus: WonderRecognitionStatus;
@@ -712,6 +727,17 @@ export interface WonderSemanticTree {
   updatedAt: number;
 }
 
+export const WonderLinguisticVerdictSchema = z.object({
+  verdict: z.enum(['VERIFIED_CORRECT', 'VERIFIED_ERROR', 'UNVERIFIED', 'NOT_APPLICABLE']),
+  language: z.string(),
+  scope: z.string(),
+  transcription: z.string(),
+  evidence: z.string(),
+  provenance: z.string(),
+  limitations: z.string(),
+});
+export type WonderLinguisticVerdict = z.infer<typeof WonderLinguisticVerdictSchema>;
+
 export interface WonderAnnotation {
   annotation_id: string;
   stable_key: string;
@@ -732,6 +758,7 @@ export interface WonderAnnotation {
   suggested_correction: string;
   explanation: string;
   hint: string;
+  linguistic_verdict?: WonderLinguisticVerdict;
   practice_exercise?: {
     promptVi: string;
     expectedKo: string;
@@ -812,6 +839,7 @@ export const WonderAnnotationSchema = z.object({
   suggested_correction: z.string().max(200),
   explanation: z.string().min(1).max(600),
   hint: z.string().max(300),
+  linguistic_verdict: WonderLinguisticVerdictSchema.optional(),
   practice_exercise: z
     .object({
       promptVi: z.string().min(1).max(240),
@@ -944,6 +972,8 @@ export interface WonderBoardDocument {
   aiEnabled: boolean;
   aiMode: WonderAiMode;
   targetLanguage?: WonderTargetLanguage;
+  recognitionLanguageMode?: WonderRecognitionLanguageMode;
+  explanationLanguage?: 'vi';
   guidanceLevel?: WonderGuidanceLevel;
   teacherState: WonderTeacherState;
   animationSpeed: WonderAnimationSpeed;

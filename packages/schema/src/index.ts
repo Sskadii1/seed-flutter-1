@@ -271,7 +271,7 @@ export interface FsrsCardState {
   lapses: number;
   lastReviewAt: number; // epoch ms
   dueAt: number;        // epoch ms
-  lastElapsedDays: number;
+  lastElapsedDays?: number; // May be absent on historical cards.
   schedulerPolicyVersion?: string;
   parameterSet?: string;
   reviewPhase?: 'learning' | 'relearning' | 'review';
@@ -374,3 +374,6 @@ export const unit1Data = unit1Json as Unit1Content;
 export * from './wonder-board';
 export * from './seed-talk';
 export * from './learning-evidence';
+export * from './pedagogy';
+export * from './curriculum';
+export * from './beginner-journey';

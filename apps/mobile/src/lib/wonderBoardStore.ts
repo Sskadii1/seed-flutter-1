@@ -1,4 +1,5 @@
 import {
+  WONDER_BOARD_THEMES,
   WonderAnnotation,
   WonderBoardDocument,
   WonderBoardThemeId,
@@ -91,53 +92,235 @@ function migrateBoardToV2(b: Partial<WonderBoardDocument>, fromV1 = false): Wond
   };
 }
 
-export function loadWonderBoards(): WonderBoardDocument[] {
-  const storage = getStorage();
-  if (!storage) return [createEmptyWonderBoard()];
-  try {
-    let raw = storage.getItem(BOARDS_STORAGE_KEY);
-    let migratedFromV1 = false;
-    if (!raw) {
-      raw = storage.getItem(LEGACY_BOARDS_STORAGE_KEY_V1);
-      migratedFromV1 = Boolean(raw);
-    }
-    if (!raw) return [createEmptyWonderBoard()];
-    const parsed = JSON.parse(raw) as Array<Partial<WonderBoardDocument>>;
-    if (!Array.isArray(parsed) || parsed.length === 0) {
-      return [createEmptyWonderBoard()];
-    }
-    if (parsed.some((b) => Array.isArray(b.strokes) && b.strokes.length > 0)) {
-      if (!storage.getItem(BOARDS_BACKUP_KEY)) {
-        storage.setItem(BOARDS_BACKUP_KEY, raw);
-      }
-    }
-    const migrated = parsed.map((b) => migrateBoardToV2(b, migratedFromV1));
-    if (migratedFromV1) {
-      storage.setItem(BOARDS_STORAGE_KEY, JSON.stringify(migrated));
-    }
-    return migrated;
-  } catch {
-    return [createEmptyWonderBoard()];
+const BOARD_DATABASE = 'seed-wonder-board';
+const SNAPSHOTS = 'snapshots';
+
+interface BoardRecord {
+  generation: number;
+  lastOperationId: string;
+  board: WonderBoardDocument;
+}
+
+interface BoardSnapshot {
+  version: 1;
+  generation: number;
+  boards: BoardRecord[];
+}
+
+export interface BoardMutation {
+  operationId: string;
+  boardId: string;
+  expectedGeneration: number | undefined;
+  expectedRevision: number | undefined;
+  resultingRevision: number | undefined;
+  affectedStrokeIds: string[];
+  board: WonderBoardDocument | null;
+}
+
+export type WonderSaveState = 'OPENING' | 'DIRTY' | 'SAVING' | 'SAVED' | 'SAVE_FAILED' | 'RECOVERY_REQUIRED';
+
+export interface BoardLoadResult {
+  snapshot: BoardSnapshot;
+  recovery: boolean;
+  unavailable?: boolean;
+}
+
+export class WonderBoardStorageError extends Error {
+  constructor(readonly reason: 'CONFLICT' | 'RECOVERY_REQUIRED' | 'UNAVAILABLE') {
+    super(reason);
   }
 }
 
-export function saveWonderBoards(boards: WonderBoardDocument[]): void {
+function isBoard(value: unknown): value is WonderBoardDocument {
+  if (!value || typeof value !== 'object') return false;
+  const board = value as Partial<WonderBoardDocument>;
+  return typeof board.id === 'string' && board.id.length > 0 && typeof board.title === 'string' &&
+    (board.themeId === undefined || Object.hasOwn(WONDER_BOARD_THEMES, board.themeId)) &&
+    (board.revision === undefined || Number.isSafeInteger(board.revision)) &&
+    Array.isArray(board.strokes) &&
+    board.strokes.every((stroke) => stroke && typeof stroke.id === 'string' && Array.isArray(stroke.points)) &&
+    (board.annotations === undefined || (Array.isArray(board.annotations) &&
+      board.annotations.every((ann) => ann && typeof ann.annotation_id === 'string')));
+}
+
+function initialSnapshot(boards: WonderBoardDocument[]): BoardSnapshot {
+  return {
+    version: 1, generation: 0,
+    boards: boards.map((board) => ({ board, generation: 0, lastOperationId: 'import' })),
+  };
+}
+
+function decodeLegacy(raw: string, fromV1 = false): BoardSnapshot {
+  const values: unknown = JSON.parse(raw);
+  if (!Array.isArray(values) || !values.length || !values.every(isBoard) ||
+      new Set(values.map((board) => board.id)).size !== values.length) {
+    throw new WonderBoardStorageError('RECOVERY_REQUIRED');
+  }
+  return initialSnapshot(values.map((board) => migrateBoardToV2(board, fromV1)));
+}
+
+function readLegacy(): BoardLoadResult {
   const storage = getStorage();
-  if (!storage) return;
-  try {
-    const prevRaw = storage.getItem(BOARDS_STORAGE_KEY);
-    if (prevRaw) {
-      const prevParsed = JSON.parse(prevRaw) as Array<Partial<WonderBoardDocument>>;
-      if (
-        Array.isArray(prevParsed) &&
-        prevParsed.some((b) => Array.isArray(b.strokes) && b.strokes.length > 0)
-      ) {
-        storage.setItem(BOARDS_BACKUP_KEY, prevRaw);
+  if (storage) {
+    try {
+      const primary = storage.getItem(BOARDS_STORAGE_KEY);
+      if (primary !== null) return { snapshot: decodeLegacy(primary), recovery: false };
+      const legacy = storage.getItem(LEGACY_BOARDS_STORAGE_KEY_V1);
+      if (legacy !== null) return { snapshot: decodeLegacy(legacy, true), recovery: false };
+      if (storage.getItem(BOARDS_BACKUP_KEY) === null) {
+        return { snapshot: initialSnapshot([createEmptyWonderBoard()]), recovery: false };
       }
+    } catch {
+      // Read the backup independently and leave the original bytes in place.
     }
-    storage.setItem(BOARDS_STORAGE_KEY, JSON.stringify(boards));
+    try {
+      const backup = storage.getItem(BOARDS_BACKUP_KEY);
+      if (backup !== null) return { snapshot: decodeLegacy(backup), recovery: true };
+    } catch {
+      // Keep both originals intact if neither can be decoded.
+    }
+  }
+  return { snapshot: initialSnapshot([createEmptyWonderBoard()]), recovery: Boolean(storage) };
+}
+
+function validateSnapshot(raw: unknown): BoardSnapshot {
+  const snapshot = raw as Partial<BoardSnapshot> | null;
+  if (!snapshot || snapshot.version !== 1 || !Number.isSafeInteger(snapshot.generation) ||
+      !Array.isArray(snapshot.boards) || !snapshot.boards.length || snapshot.boards.some((record) =>
+        !record || !Number.isSafeInteger(record.generation) ||
+        typeof record.lastOperationId !== 'string' || !isBoard(record.board)) ||
+      new Set(snapshot.boards.map((record) => record.board.id)).size !== snapshot.boards.length) {
+    throw new WonderBoardStorageError('RECOVERY_REQUIRED');
+  }
+  return snapshot as BoardSnapshot;
+}
+
+export function applyBoardMutations(snapshot: BoardSnapshot, mutations: readonly BoardMutation[]): BoardSnapshot {
+  const records = new Map(snapshot.boards.map((record) => [record.board.id, record]));
+  let generation = snapshot.generation;
+  for (const mutation of mutations) {
+    const current = records.get(mutation.boardId);
+    if (current?.lastOperationId === mutation.operationId) continue;
+    if (current?.generation !== mutation.expectedGeneration || current?.board.revision !== mutation.expectedRevision) {
+      throw new WonderBoardStorageError('CONFLICT');
+    }
+    generation += 1;
+    if (!mutation.board) {
+      records.delete(mutation.boardId);
+    } else {
+      records.set(mutation.boardId, {
+        board: mutation.board, generation: (current?.generation ?? -1) + 1,
+        lastOperationId: mutation.operationId,
+      });
+    }
+  }
+  return { ...snapshot, generation, boards: [...records.values()] };
+}
+
+function openDatabase(): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    if (typeof indexedDB === 'undefined') {
+      reject(new WonderBoardStorageError('UNAVAILABLE'));
+      return;
+    }
+    const request = indexedDB.open(BOARD_DATABASE, 1);
+    request.onupgradeneeded = () => request.result.createObjectStore(SNAPSHOTS);
+    request.onblocked = () => reject(new WonderBoardStorageError('UNAVAILABLE'));
+    request.onerror = () => reject(request.error);
+    request.onsuccess = () => {
+      const db = request.result;
+      db.onversionchange = () => db.close();
+      resolve(db);
+    };
+  });
+}
+
+function readSnapshot(db: IDBDatabase, key: 'primary' | 'backup'): Promise<unknown> {
+  return new Promise((resolve, reject) => {
+    const request = db.transaction(SNAPSHOTS, 'readonly').objectStore(SNAPSHOTS).get(key);
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+}
+
+export async function openWonderBoardStorage(): Promise<BoardLoadResult> {
+  const legacy = readLegacy();
+  const db = await openDatabase().catch((error: unknown) => {
+    if (error instanceof DOMException && error.name === 'VersionError') {
+      throw new WonderBoardStorageError('RECOVERY_REQUIRED');
+    }
+    return null;
+  });
+  if (!db) return { ...legacy, unavailable: true };
+  try {
+    const primary = await readSnapshot(db, 'primary');
+    if (primary === undefined) return legacy;
+    return { snapshot: validateSnapshot(primary), recovery: false };
   } catch {
-    // Ignore storage quota errors cleanly
+    try {
+      const backup = await readSnapshot(db, 'backup');
+      return { snapshot: validateSnapshot(backup), recovery: true };
+    } catch {
+      return { snapshot: legacy.snapshot, recovery: true };
+    }
+  } finally {
+    db.close();
+  }
+}
+
+function refreshBackup(db: IDBDatabase, previous: BoardSnapshot): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(SNAPSHOTS, 'readwrite');
+    const store = tx.objectStore(SNAPSHOTS);
+    const read = store.get('backup');
+    read.onsuccess = () => {
+      const existing = read.result as BoardSnapshot | undefined;
+      if (!existing || existing.version === 1 && existing.generation < previous.generation) {
+        try {
+          store.put(previous, 'backup');
+        } catch {
+          tx.abort();
+        }
+      }
+    };
+    tx.oncomplete = () => resolve();
+    tx.onabort = () => reject(tx.error);
+  });
+}
+
+export async function persistWonderBoardMutations(
+  seed: BoardSnapshot,
+  mutations: readonly BoardMutation[]
+): Promise<BoardSnapshot> {
+  const db = await openDatabase();
+  let previous: BoardSnapshot | undefined;
+  try {
+    const next = await new Promise<BoardSnapshot>((resolve, reject) => {
+      const tx = db.transaction(SNAPSHOTS, 'readwrite', { durability: 'strict' });
+      const store = tx.objectStore(SNAPSHOTS);
+      const read = store.get('primary');
+      let committed: BoardSnapshot;
+      let failure: unknown;
+      read.onsuccess = () => {
+        try {
+          previous = read.result === undefined ? seed : validateSnapshot(read.result);
+          committed = applyBoardMutations(previous, mutations);
+          store.put(committed, 'primary');
+        } catch (error) {
+          failure = error;
+          tx.abort();
+        }
+      };
+      tx.oncomplete = () => resolve(committed);
+      tx.onabort = () => reject(failure ?? tx.error);
+    });
+    // A failed secondary write must never roll back or hide the committed primary.
+    if (previous) void refreshBackup(db, previous).catch(() => {}).finally(() => db.close());
+    else db.close();
+    return next;
+  } catch (error) {
+    db.close();
+    throw error;
   }
 }
 
@@ -192,20 +375,4 @@ export function saveWonderPrivacyConfig(cfg: WonderPrivacyConfig): void {
   } catch {
     // Ignore
   }
-}
-
-export function deleteAllWonderBoardData(): WonderBoardDocument[] {
-  const storage = getStorage();
-  if (storage) {
-    try {
-      storage.removeItem(BOARDS_STORAGE_KEY);
-      storage.removeItem(ACTIVE_BOARD_ID_KEY);
-    } catch {
-      // Ignore
-    }
-  }
-  const fresh = [createEmptyWonderBoard()];
-  saveWonderBoards(fresh);
-  saveActiveBoardId(fresh[0].id);
-  return fresh;
 }

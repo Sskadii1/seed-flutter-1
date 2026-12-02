@@ -1,0 +1,19 @@
+# SEED Phase 2 — Kiến trúc sư phạm
+
+## Đường quyết định
+
+Learn và Review đưa task đã định danh, skill, tình trạng đã học, ước lượng theo skill và trợ giúp đang thực sự có hiệu lực vào `selectPedagogicalAction`. Wonder Board đưa lỗi đã kiểm tra bằng quy tắc hình thái, vùng nhận dạng và nét nguồn. Talk đưa đề xuất từ analyzer hoặc backend cùng trạng thái lượt nói, điều kiện xác nhận độc lập và preference hiện hành. Các entry point cùng dùng `seed-pedagogy-v1`. [Policy](../../packages/learning-engine/src/pedagogy.ts).
+
+Context phân biệt mục đích dạy mới, luyện có trợ giúp, recall, assessment, hội thoại tự do, hội thoại có mục tiêu, remedial, contrastive, transfer, ôn, khám phá và hỏi trực tiếp. Registry ánh xạ chiến lược sang cơ hội cho người học, mức trợ giúp và nguồn nghiên cứu. Thông tin prior được lấy theo concept × skill. `introduced` có thể đến từ nội dung đã hiện, tiến độ bài hoặc thẻ cũ. `demonstrated` yêu cầu ít nhất hai quan sát theo skill cùng ước lượng từ 0,65. Ngưỡng là heuristic để chọn giáo án. Context chỉ diễn giải feedback preference, nhịp hội thoại, trợ giúp và dấu hiệu nhận dạng mà từng adapter quan sát được. Response time và provider confidence không suy ra mastery hay trạng thái tâm lý.
+
+## Hợp đồng và phân phối
+
+`PedagogyActionSchema` định danh phiên, nguồn, revision, mục tiêu, rubric, strategy, assistance, cơ hội tiếp theo, thời điểm, reason, policy version và hạn dùng. Các nguồn có revision thay đổi khi lượt, chủ đề hoặc dữ liệu thay đổi. `checkPedagogyDelivery` trả ready, deferred, suppressed, expired hoặc duplicate. Card correction của Talk hết hiệu lực khi lượt mới, đổi chủ đề hoặc barge-in. Backend xử lý ngoài luồng PCM và kết quả quá muộn bị loại trước UI hoặc tool response. `SESSION_REVIEW` mô tả một thời điểm đủ điều kiện. Lát cắt hiện không tái phát lời sửa cũ tự động. [Schema](../../packages/schema/src/pedagogy.ts) · [Talk](../../packages/learning-engine/src/talk-evidence-boundary.ts).
+
+## Rubric và lưu dữ liệu
+
+`commitLearningObservation` vẫn là điểm duy nhất ghi receipt và projections. Pilot dùng `u1-l1-ex2` và card key hiện hữu để định danh mục tiêu recognition, kể cả thẻ legacy. UI nhập tự do giúp thử tự nhớ dạng trợ từ trong một câu có sẵn. Evidence vẫn được giới hạn vào grammar-recognition của task Phase 1. Lượt có hint hoặc đã thấy đáp án mang assistance tương ứng. Một lỗi đầu tiên thực sự không có trợ giúp vẫn ghi được một receipt sai độc lập, sau đó guided repair không tạo projection bổ sung.
+
+Transfer dùng một mục thu hẹp `pilot-u1-topic-transfer-today` với rubric `seed-topic-transfer-v1`. Một receipt exposure địa phương giữ chỗ trước khi mở đề để tab mới, reload hoặc bỏ dở không biến đề đã mở thành đề mới. Exposure ở đây giữ điều kiện novelty và không xác nhận người học đã đọc. Lượt chấm cần receipt cha độc lập đúng của `u1-l1-ex2`, cùng learner, phiên nguồn và acquisition, và đúng skill, rubric, điều kiện trợ giúp. Transfer cập nhật BKT theo skill khi hợp lệ. Item này không thay lịch thẻ hoặc Elo. Retry không gợi ý sau hỗ trợ dùng câu khác trong cùng buổi và ghi ở mức hành vi luyện tập. [Catalogue](../../packages/learning-engine/src/concept-catalogue.ts) · [Learning evidence](../../packages/learning-engine/src/learning-evidence.ts) · [Persistence](../../apps/mobile/src/store/learningStore.ts).
+
+Process log của lát cắt lưu 100 mục gần nhất trong `sessionStorage`, gồm action ID, policy, concept, intent, strategy, timing, assistance và loại phản hồi. `presented` là feedback đã được render và `responded` là thao tác đã quan sát qua rubric. Log tránh nguyên văn câu trả lời, transcript, audio và ink. Nó có vòng đời riêng với receipt durable và không làm đổi learner snapshot khi cảm biến hoặc storage của log dừng. Voice delivery vẫn ở mức không thể xác nhận nội dung đã nghe từ callback playback. [Component](../../apps/mobile/src/components/TopicParticlePractice.tsx).

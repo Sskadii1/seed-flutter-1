@@ -3,6 +3,8 @@ import { Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-na
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
 import type {
+  AdaptivePractice,
+  MissionDefinition,
   TalkLearningEvent,
   TalkWonderBoardPayload,
   WonderLearningEvent,
@@ -11,6 +13,16 @@ import {
   boardObservation,
   talkObservation,
   inferExerciseErrorCategory,
+  LESSON_RUBRIC_VERSION,
+  curriculumPilot,
+  buildCurriculumCue,
+  type CurriculumModalityCue,
+  getAdaptivePractice,
+  getLearningObjective,
+  isMissionEligible,
+  isCurriculumAvailable,
+  isLocalCurriculumPilot,
+  meetsLessonPrerequisites,
 } from '@seed/learning-engine';
 import { injectWebTypography } from './lib/typography';
 import {
@@ -19,6 +31,12 @@ import {
   markLessonCompleted,
   commitLearningObservation,
   recordRankerDecision,
+  hasCurriculumExposure,
+  reserveCurriculumCheckpoint,
+  reserveCurriculumTransfer,
+  withLearnerLock,
+  getCurriculumPilotStorage,
+  hasLegacyCurriculumPilotHistory,
   type ExerciseOutcomeInput,
   type SeedLearningState,
 } from './store/learningStore';
@@ -30,6 +48,9 @@ import { RetentionDashboardScreen } from './screens/RetentionDashboardScreen';
 import { AiTutorScreen } from './screens/AiTutorScreen';
 import { WonderBoardScreen } from './screens/WonderBoardScreen';
 import { SeedTalkScreen } from './screens/SeedTalkScreen';
+import { ResearchPilotScreen } from './screens/ResearchPilotScreen';
+import { CurriculumReviewerScreen } from './screens/CurriculumReviewerScreen';
+import { buildSoundLabSession } from './screens/beginnerSessions';
 import { LessonPlayerModal, type ActiveLessonSession } from './screens/LessonPlayerModal';
 import { buildMangaCoachingBubble } from './lib/aiTutor';
 
@@ -46,16 +67,32 @@ const TABS: Array<{ key: TabKey; label: string; mobileLabel: string; badge: Badg
 ];
 
 export default function App() {
+  const location = globalThis.location;
+  if (location && ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname)) {
+    const query = new URLSearchParams(location.search);
+    if (query.get('researchPilot') === '1') return <ResearchPilotScreen />;
+    if (query.get('reviewerPilot') === '1') return <CurriculumReviewerScreen />;
+  }
+  return <LearnerApp />;
+}
+
+function LearnerApp() {
   const { width } = useWindowDimensions();
+  const pilot = isLocalCurriculumPilot(globalThis.location) && isCurriculumAvailable(curriculumPilot.source, 'pilot');
   const isWide = width >= 820;
   const [activeTab, setActiveTab] = useState<TabKey>('learn');
-  const [state, setState] = useState<SeedLearningState>(() => loadLearningState());
+  const [learnerStorage] = useState(() => pilot ? getCurriculumPilotStorage() : undefined);
+  const [state, setState] = useState<SeedLearningState>(() => loadLearningState(learnerStorage));
   const learnerRef = useRef(state);
+  const withProfileLock = <Result,>(commit: () => Result) => withLearnerLock(commit, pilot);
   const [activeSession, setActiveSession] = useState<ActiveLessonSession | null>(null);
   const [bubbleDismissed, setBubbleDismissed] = useState(false);
   const [focusCoachingSeq, setFocusCoachingSeq] = useState(0);
   const [boardFullscreen, setBoardFullscreen] = useState(false);
   const [incomingTalkPayload, setIncomingTalkPayload] = useState<TalkWonderBoardPayload | null>(null);
+  const [topicTalkPractice, setTopicTalkPractice] = useState(false);
+  const [mission, setMission] = useState<MissionDefinition | null>(null);
+  const [curriculumCue, setCurriculumCue] = useState<{ modality: 'board' | 'talk'; cue: CurriculumModalityCue } | null>(null);
   const [talkCallStatus, setTalkCallStatus] = useState<{
     active: boolean;
     micActive: boolean;
@@ -75,33 +112,52 @@ export default function App() {
     setState(next);
   };
 
-  const withLearnerLock = async <Result,>(commit: () => Result): Promise<Result> => {
-    const locks = globalThis.navigator?.locks;
-    return locks ? locks.request('seed-learning-state-v1', () => commit()) : commit();
-  };
-
   const handleRecordExercise = (params: Omit<ExerciseOutcomeInput, 'category'>) =>
-    withLearnerLock(() => {
+    withProfileLock(() => {
       const result = applyExerciseOutcome(learnerRef.current, {
         ...params,
         category: inferExerciseErrorCategory(params.exercise),
-      });
+      }, learnerStorage);
       publishLearner(result.nextState);
-      return result.status === 'storage_error' || result.status === 'conflict' ? null : result.xpEarned;
+      const gated = params.sourceId === curriculumPilot.checkpoint.id ||
+        (params.practiceRubricVersion && params.practiceRubricVersion !== LESSON_RUBRIC_VERSION);
+      return result.status === 'storage_error' || result.status === 'conflict' ||
+        (gated && result.status !== 'accepted' && result.status !== 'duplicate')
+        ? null : result.xpEarned;
     });
 
   const handleStartLesson = (next: ActiveLessonSession) => {
+    if (learnerRef.current.recovery) return;
+    if (next.curriculumPilot && !pilot) return;
+    if (next.checkpoint) {
+      void withProfileLock(() => {
+        const result = reserveCurriculumCheckpoint(learnerRef.current, Date.now(), learnerStorage);
+        publishLearner(result.nextState);
+        if (result.status === 'accepted') setActiveSession(next);
+      });
+      return;
+    }
+    const pilotLesson = curriculumPilot.lessons.find((entry) => entry.id === next.id);
+    if (pilotLesson && (!pilot || !meetsLessonPrerequisites(pilotLesson.prerequisiteLessons, learnerRef.current.completedLessonIds))) return;
     setActiveSession(next);
     const decision = next.rankerDecision;
-    if (decision) void withLearnerLock(() => publishLearner(recordRankerDecision(learnerRef.current, decision)));
+    if (decision) void withProfileLock(() => publishLearner(recordRankerDecision(learnerRef.current, decision, learnerStorage)));
   };
 
+  const handleOpenTransfer = (taskId: string, attemptId: string, sourceId: string) => withProfileLock(() => {
+    if (!getAdaptivePractice(taskId, pilot)) return false;
+    const result = reserveCurriculumTransfer(learnerRef.current, taskId, attemptId, sourceId, Date.now(), learnerStorage);
+    publishLearner(result.nextState);
+    return result.status === 'accepted';
+  }).catch(() => false);
+
   const handleFinishLesson = (lessonId: string) => {
-    void withLearnerLock(() => publishLearner(markLessonCompleted(learnerRef.current, lessonId)));
+    void withProfileLock(() => publishLearner(markLessonCompleted(learnerRef.current, lessonId, learnerStorage)));
     setBubbleDismissed(false);
   };
 
   const handleSelectTab = (tab: TabKey) => {
+    if (curriculumCue && curriculumCue.modality !== tab) setCurriculumCue(null);
     setActiveTab(tab);
     if (tab === 'chat') {
       setBubbleDismissed(true);
@@ -112,30 +168,81 @@ export default function App() {
   };
 
   const handleRecordWonderEvents = (events: WonderLearningEvent[]) => {
-    void withLearnerLock(() => {
+    void withProfileLock(() => {
       let current = learnerRef.current;
       for (const event of events) {
         if (current.recordedWonderEventKeys?.includes(event.idempotencyKey ?? event.eventId)) continue;
-        current = commitLearningObservation(current, boardObservation(current.learnerScope!, event)).nextState;
+        current = commitLearningObservation(current, boardObservation(current.learnerScope!, event), learnerStorage).nextState;
       }
       publishLearner(current);
     });
   };
 
   const handleRecordTalkEvents = (events: TalkLearningEvent[]) => {
-    void withLearnerLock(() => {
+    void withProfileLock(() => {
       let current = learnerRef.current;
       for (const event of events) {
         if (current.recordedTalkEventKeys?.includes(event.idempotencyKey ?? event.eventId)) continue;
-        current = commitLearningObservation(current, talkObservation(current.learnerScope!, event)).nextState;
+        current = commitLearningObservation(current, talkObservation(current.learnerScope!, event), learnerStorage).nextState;
       }
       publishLearner(current);
     });
   };
 
   const handleOpenWonderBoardFromTalk = (payload: TalkWonderBoardPayload) => {
+    setCurriculumCue(null);
     setIncomingTalkPayload(payload);
     setActiveTab('board');
+  };
+
+  const handleCurriculumPractice = (modality: 'board' | 'talk', practice: AdaptivePractice, sourceSessionId: string) => {
+    setActiveSession(null);
+    if (practice.taskId !== 'u1-l1-ex2') {
+      if (!pilot) return;
+      setTopicTalkPractice(false);
+      setIncomingTalkPayload(null);
+      setMission(null);
+      setCurriculumCue({ modality, cue: buildCurriculumCue(practice, sourceSessionId) });
+      setActiveTab(modality);
+      return;
+    }
+    setCurriculumCue(null);
+    if (modality === 'talk') {
+      setMission(null);
+      setTopicTalkPractice(true);
+      setActiveTab('talk');
+      return;
+    }
+    const createdAt = Date.now();
+    handleOpenWonderBoardFromTalk({
+      payloadId: `topic-practice-${createdAt}`, sourceUtteranceId: 'u1-l1-ex2',
+      titleVi: 'Viết một câu với 은 hoặc 는', originalKo: '이름',
+      explanationVi: 'Chọn một người hoặc đồ vật làm chủ đề rồi tự viết một câu. Kiểm tra âm cuối của danh từ.',
+      conceptIds: ['g-topic-eun-neun'], createdAt,
+    });
+  };
+
+  const handleHangulBoard = (sourceSessionId: string) => {
+    const objective = getLearningObjective('u0-l1-ex3');
+    if (!pilot || !objective) return;
+    setActiveSession(null);
+    setIncomingTalkPayload(null);
+    setCurriculumCue({ modality: 'board', cue: {
+      conceptId: objective.conceptId, objectiveVi: 'Thử viết một khối Hangul',
+      missionVi: 'Viết 오 bằng ㅇ ở trên và ㅗ ở dưới. Sau đó thử đổi nguyên âm và viết một khối khác.',
+      introducedWords: ['오'],
+      handoff: { objectiveId: objective.id, sourceSessionId, contentVersion: objective.contentVersion,
+        skill: 'written-production', intent: 'optional-practice', userInitiated: true },
+    } });
+    setActiveTab('board');
+  };
+
+  const handleMission = (next: MissionDefinition) => {
+    if (!isMissionEligible(next, pilot, learnerRef.current.completedLessonIds)) return;
+    setTopicTalkPractice(false);
+    setCurriculumCue(null);
+    setMission(next);
+    setActiveTab('talk');
   };
 
   const openAiWithCoaching = () => {
@@ -148,6 +255,15 @@ export default function App() {
     <SafeAreaProvider>
       <SafeAreaView style={styles.root}>
         <StatusBar style="dark" />
+        {state.recovery && (
+          <View style={styles.recoveryBanner} accessibilityRole="alert">
+            <Text style={styles.recoveryText}>
+              {state.recovery.status === 'degraded'
+                ? 'Hồ sơ học cần phục hồi. Bạn đang xem phần dữ liệu còn đọc được. Tiến độ tạm thời chỉ đọc.'
+                : 'Chưa thể đọc hồ sơ học đã lưu. Tiến độ tạm thời chỉ đọc. Tải lại sau khi khôi phục dữ liệu.'}
+            </Text>
+          </View>
+        )}
         <View style={[styles.shell, isWide && styles.shellWide]}>
           {isWide && !(activeTab === 'board' && boardFullscreen) && (
             <View style={styles.sidebar}>
@@ -216,7 +332,7 @@ export default function App() {
                 })}
               </View>
 
-              <View style={styles.sideFooter}>
+              {state.recovery?.status !== 'recovery-required' && <View style={styles.sideFooter}>
                 <View style={styles.statChip}>
                   <GeometricBadge name="streak" size={22} />
                   <Text style={styles.statChipText}>{state.streakDays} ngày</Text>
@@ -225,7 +341,7 @@ export default function App() {
                   <GeometricBadge name="xp" size={22} />
                   <Text style={styles.statChipText}>{state.totalXp} XP</Text>
                 </View>
-              </View>
+              </View>}
             </View>
           )}
 
@@ -238,7 +354,7 @@ export default function App() {
                   </View>
                   <Text style={styles.brandMobile}>SEED</Text>
                 </View>
-                <View style={styles.mobileStats}>
+                {state.recovery?.status !== 'recovery-required' && <View style={styles.mobileStats}>
                   <View style={styles.mobilePill}>
                     <GeometricBadge name="streak" size={18} />
                     <Text style={styles.mobilePillText}>{state.streakDays}</Text>
@@ -247,7 +363,7 @@ export default function App() {
                     <GeometricBadge name="xp" size={18} />
                     <Text style={styles.mobilePillText}>{state.totalXp}</Text>
                   </View>
-                </View>
+                </View>}
               </View>
             )}
 
@@ -274,8 +390,8 @@ export default function App() {
                 </View>
               )}
 
-              {activeTab === 'learn' && (
-                <LearnMapScreen state={state} onStartSession={handleStartLesson} />
+              {activeTab === 'learn' && state.recovery?.status !== 'recovery-required' && (
+                <LearnMapScreen state={state} pilot={pilot} onStartSession={handleStartLesson} onMission={handleMission} />
               )}
               {(activeTab === 'talk' || talkCallStatus.active) && (
                 <View
@@ -287,6 +403,16 @@ export default function App() {
                 >
                   <SeedTalkScreen
                     learningState={state}
+                    topicPractice={topicTalkPractice}
+                    curriculumCue={curriculumCue?.modality === 'talk' ? curriculumCue.cue : undefined}
+                    mission={mission}
+                    onDismissMission={() => setMission(null)}
+                    onOpenSoundLab={pilot ? () => {
+                      const sound = buildSoundLabSession(pilot, learnerRef.current.completedLessonIds);
+                      if (sound) handleStartLesson(sound);
+                    } : undefined}
+                    onDismissCurriculumCue={() => setCurriculumCue(null)}
+                    onDismissTopicPractice={() => setTopicTalkPractice(false)}
                     onRecordTalkEvents={handleRecordTalkEvents}
                     onOpenWonderBoard={handleOpenWonderBoardFromTalk}
                     onCallActiveChange={setTalkCallStatus}
@@ -294,11 +420,18 @@ export default function App() {
                   />
                 </View>
               )}
-              {activeTab === 'review' && (
-                <ReviewQueueScreen state={state} onStartSession={handleStartLesson} />
+              {activeTab === 'review' && state.recovery?.status !== 'recovery-required' && (
+                <ReviewQueueScreen state={state} pilot={pilot} onStartSession={handleStartLesson} />
               )}
               {activeTab === 'dict' && <DictionaryScreen />}
-              {activeTab === 'stats' && (
+              {activeTab === 'stats' && (pilot || hasLegacyCurriculumPilotHistory(state)) && (
+                <View style={styles.recoveryBanner}>
+                  <Text style={styles.recoveryText}>{pilot
+                    ? 'Thống kê hồ sơ thử nghiệm.'
+                    : 'Hồ sơ lịch sử chứa kết quả thử nghiệm từ phiên bản trước. Các chỉ số tổng hợp của hồ sơ này có lẫn dữ liệu thử nghiệm.'}</Text>
+                </View>
+              )}
+              {activeTab === 'stats' && state.recovery?.status !== 'recovery-required' && (
                 <RetentionDashboardScreen
                   state={state}
                 />
@@ -309,6 +442,13 @@ export default function App() {
               {activeTab === 'board' && (
                 <WonderBoardScreen
                   aiProfile={state.aiProfile}
+                  topicExposure={{ introduced: state.completedLessonIds.includes('u1-l1'),
+                    learnerScope: state.learnerScope ?? 'local-profile-v1',
+                    focusConceptId: curriculumCue?.modality === 'board' ? curriculumCue.cue.conceptId : undefined,
+                    focusIntroduced: state.completedLessonIds.includes('pilot-u1-copula') }}
+                  curriculumCue={curriculumCue?.modality === 'board' ? curriculumCue.cue : undefined}
+                  enableSampleExport={pilot}
+                  onDismissCurriculumCue={() => setCurriculumCue(null)}
                   sidebarCollapsed={boardFullscreen}
                   onToggleSidebar={() => setBoardFullscreen((v) => !v)}
                   onRecordLearningEvents={handleRecordWonderEvents}
@@ -378,9 +518,16 @@ export default function App() {
         <LessonPlayerModal
           session={activeSession}
           aiProfile={state.aiProfile}
+          learnerScope={state.learnerScope ?? 'local-profile-v1'}
+          completedLessonIds={state.completedLessonIds}
+          canOpenTransfer={(transferId) => !hasCurriculumExposure(state, transferId)}
+          onOpenTransfer={handleOpenTransfer}
+          onCurriculumPractice={handleCurriculumPractice}
           onClose={() => setActiveSession(null)}
           onRecordExercise={handleRecordExercise}
           onFinishLesson={handleFinishLesson}
+          onHangulBoard={handleHangulBoard}
+          onReview={() => { setActiveSession(null); handleSelectTab('review'); }}
         />
       </SafeAreaView>
     </SafeAreaProvider>
@@ -388,6 +535,8 @@ export default function App() {
 }
 
 const styles = StyleSheet.create({
+  recoveryBanner: { paddingHorizontal: 16, paddingVertical: 8, backgroundColor: '#FFF1CD' },
+  recoveryText: { color: '#553600', fontSize: 14 },
   root: { flex: 1, minHeight: 0, overflow: 'hidden', backgroundColor: '#FFFFFF' },
   shell: { flex: 1, minHeight: 0, overflow: 'hidden' },
   shellWide: { flexDirection: 'row' },

@@ -14,6 +14,7 @@ import {
   WonderReconciliationAction,
   WonderRecognitionRegion,
   WonderRecognitionSpan,
+  WonderRecognitionLanguageMode,
   WonderStroke,
   WonderStrokePoint,
   WonderStrokeProvenance,
@@ -23,6 +24,8 @@ import {
 } from '@seed/schema';
 import { attachParticle, hasBatchim } from './hangul';
 import { decomposeHangulUnit, inspectHangulBranch } from './wonder-hangul';
+import { checkPedagogyDelivery, pedagogicalKnowledge, selectPedagogicalAction } from './pedagogy';
+import { classifyWonderRegionText, getWonderRegionRole, isWonderEnglishPractice, isWonderRegionInRecognitionScope } from './wonder-language';
 import {
   decodeKoreanSpacingHypotheses,
   estimateLocalHandwritingScale,
@@ -33,6 +36,7 @@ import {
   describeEnglishWordVi,
   latinGlyphStrokes,
   recognizeFreehandLatinCluster,
+  verifyScopedEnglishSentence,
 } from './wonder-english';
 
 // ---------------------------------------------------------------------------
@@ -192,7 +196,10 @@ export function translateStrokes(
     return {
       ...s,
       points: nextPoints,
-      bbox: computeStrokeBoundingBox(
+      bbox: s.textGlyph ? { ...s.bbox,
+        minX: s.bbox.minX + dx, maxX: s.bbox.maxX + dx,
+        minY: s.bbox.minY + dy, maxY: s.bbox.maxY + dy,
+      } : computeStrokeBoundingBox(
         nextPoints,
         s.transform.dx,
         s.transform.dy,
@@ -284,9 +291,12 @@ export function generateScallopedCloudGeometry(
   const ry = Math.max(12, safeInteriorBounds.height / 2);
   const cx = (safeInteriorBounds.minX + safeInteriorBounds.maxX) / 2;
   const cy = (safeInteriorBounds.minY + safeInteriorBounds.maxY) / 2;
-  const ax = rx * 1.15;
-  const ay = ry * 1.19;
-  const pExp = 2.75;
+  // For long words, scaling the side lobes by the full word width can spill into
+  // adjacent words even after reducing padding. Bound the compact overshoot by ink height.
+  const tightSilhouette = compact && bbox.width > h * 2.6;
+  const ax = tightSilhouette ? rx + Math.min(rx * 0.15, h * 0.07) : rx * 1.15;
+  const ay = tightSilhouette ? ry + Math.min(ry * 0.19, h * 0.10) : ry * 1.19;
+  const pExp = tightSilhouette ? 6 : 2.75;
   const phase1 = seededUnit(seed, 31) * Math.PI * 2;
   const phase2 = seededUnit(seed, 57) * Math.PI * 2;
 
@@ -294,6 +304,14 @@ export function generateScallopedCloudGeometry(
     const theta = -Math.PI * 0.78 + u * Math.PI * 2;
     const c = Math.cos(theta);
     const s = Math.sin(theta);
+    if (tightSilhouette) {
+      // Parameterize the elongated contour directly so the anchors cover its
+      // long edges as well as its ends, without chords cutting across the ink.
+      return {
+        x: cx + ax * Math.sign(c) * Math.pow(Math.abs(c), 2 / pExp),
+        y: cy + ay * Math.sign(s) * Math.pow(Math.abs(s), 2 / pExp),
+      };
+    }
     const denom = Math.pow(
       Math.pow(Math.abs(c) / ax, pExp) + Math.pow(Math.abs(s) / ay, pExp),
       1 / pExp
@@ -380,7 +398,7 @@ export function generateScallopedCloudGeometry(
     // Height- and chord-scaled lobe puff depth (billowy round puffs without fixed 18px cap!)
     const lobeScale = 0.84 + seededUnit(seed + 17, i) * 0.4;
     const maxSafePuff = Math.max(32, h * 0.56);
-    const puffDepth = Math.max(
+    const puffDepth = tightSilhouette ? Math.min(h * 0.12, Math.max(4, chord * 0.22)) * lobeScale : Math.max(
       14,
       Math.min(maxSafePuff, Math.max(h * 0.24, chord * 0.42) * lobeScale)
     );
@@ -1240,7 +1258,7 @@ export function computeDirtyRegions(
       Math.abs(prevR.bbox.minX - nextR.bbox.minX) >= 1 ||
       Math.abs(prevR.bbox.minY - nextR.bbox.minY) >= 1;
 
-    if (sameStrokes && sameSize && moved) {
+    if (sameStrokes && prevR.recognizedText === nextR.recognizedText && (moved || !sameSize)) {
       geometryOnlyRegionIds.push(nextR.regionId);
       events.add('stroke_moved');
     } else if (!sameStrokes || prevR.recognizedText !== nextR.recognizedText) {
@@ -1263,6 +1281,15 @@ export function computeDirtyRegions(
   };
 }
 
+function fullCorrectedAnnotationText(annotation: WonderAnnotation): string | undefined {
+  if (!annotation.suggested_correction || !annotation.target_text) return undefined;
+  const source = annotation.recognized_text;
+  const start = annotation.target_span.start;
+  if (source.slice(start, start + annotation.target_text.length) !== annotation.target_text) return undefined;
+  return (source.slice(0, start) + annotation.suggested_correction +
+    source.slice(start + annotation.target_text.length)).normalize('NFC').trim();
+}
+
 export function reconcileAnnotationsWithStrokes(
   annotations: WonderAnnotation[],
   strokes: WonderStroke[],
@@ -1277,7 +1304,8 @@ export function reconcileAnnotationsWithStrokes(
 
   const allCompleteTexts = (nextRegions ?? [])
     .filter((r) => r.completeness === 'complete')
-    .map((r) => r.recognizedText);
+    .filter((r) => r.recognitionStatus === 'RECOGNIZED')
+    .map((r) => r.recognizedText.normalize('NFC').trim());
 
   return annotations.map((ann) => {
     if (ann.status === 'dismissed' || ann.status === 'stale') {
@@ -1303,7 +1331,7 @@ export function reconcileAnnotationsWithStrokes(
       ann.suggested_correction &&
       (ann.annotation_type === 'grammar_correction' ||
         ann.annotation_type === 'particle_correction') &&
-      allCompleteTexts.some((txt) => txt.includes(ann.suggested_correction) && !txt.includes(ann.recognized_text))
+      allCompleteTexts.some((txt) => txt === fullCorrectedAnnotationText(ann))
     ) {
       return {
         ...ann,
@@ -1315,7 +1343,8 @@ export function reconcileAnnotationsWithStrokes(
     const latestBox = mergeBoundingBoxes(linked.map((s) => s.bbox));
     const widthDelta = Math.abs(latestBox.width - ann.target_geometry.width);
     const heightDelta = Math.abs(latestBox.height - ann.target_geometry.height);
-    if (widthDelta > 10 || heightDelta > 10) {
+    const sameTypedObject = Boolean(linked[0]?.textObjectId) && linked.every((stroke) => stroke.textObjectId === linked[0].textObjectId);
+    if ((widthDelta > 10 || heightDelta > 10) && !sameTypedObject) {
       return {
         ...ann,
         status: 'stale',
@@ -1326,7 +1355,7 @@ export function reconcileAnnotationsWithStrokes(
 
     const dx = latestBox.minX - ann.target_geometry.minX;
     const dy = latestBox.minY - ann.target_geometry.minY;
-    if (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5) {
+    if (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5 && widthDelta < 0.5 && heightDelta < 0.5) {
       return {
         ...ann,
         reconciliation_action: 'UNCHANGED' as WonderReconciliationAction,
@@ -1811,6 +1840,72 @@ export function generateHandwrittenStrokesForText(params: {
   return strokes;
 }
 
+export function getWonderTextObjectId(stroke: WonderStroke): string | undefined {
+  if (stroke.provenance !== 'typed_vector') return undefined;
+  return stroke.textObjectId ?? stroke.id.match(/^(.*)_\d+_\d+_\d+$/)?.[1];
+}
+
+export function splitWonderTextGraphemes(text: string): Array<{ segment: string; index: number }> {
+  if (typeof Intl.Segmenter === 'function') return [...new Intl.Segmenter().segment(text)];
+  return [...text.matchAll(/\P{Mark}\p{Mark}*|\p{Mark}+/gu)].map((match) => ({ segment: match[0], index: match.index }));
+}
+
+export interface WonderGlyphMetrics {
+  advance: number;
+  ascent: number;
+  descent: number;
+  left: number;
+  right: number;
+}
+
+export function createWonderTypedStrokes(params: {
+  boardId: string; objectId: string; text: string; startX: number; startY: number;
+  revision: number; color: string; scale?: number;
+  measureGlyph?: (text: string, fontSize: number) => WonderGlyphMetrics;
+}): WonderStroke[] {
+  const scale = params.scale ?? 1;
+  const fontSize = 32 * scale;
+  const when = Date.now();
+  let lineOffset = 0;
+  let storedSource = false;
+  return params.text.split('\n').flatMap((line, lineIndex) => {
+    const offset = lineOffset;
+    lineOffset += line.length + 1;
+    if (!line.trim()) return [];
+    const baseline = params.startY + (32 + lineIndex * 47) * scale;
+    const strokes: WonderStroke[] = [];
+    let x = params.startX;
+    for (const { segment, index } of splitWonderTextGraphemes(line)) {
+      const glyph = segment.normalize('NFC');
+      const fallbackWidth = /[\u1100-\u11ff\u3130-\u318f\uac00-\ud7a3]/.test(glyph) ? fontSize : fontSize * 0.58;
+      const metrics = params.measureGlyph?.(glyph, fontSize) ?? {
+        advance: fallbackWidth, ascent: fontSize * 0.83, descent: fontSize * 0.18, left: 0, right: fallbackWidth,
+      };
+      if (/\S/u.test(glyph)) {
+        const minX = x - Math.max(0, metrics.left);
+        const minY = baseline - Math.max(1, metrics.ascent);
+        const maxX = x + Math.max(1, metrics.right);
+        const maxY = baseline + Math.max(0, metrics.descent);
+        strokes.push({
+          id: `${params.objectId}:r${params.revision}:g${offset + index}`, boardId: params.boardId,
+          points: [{ x, y: baseline, pressure: 0.6, t: when }],
+          color: params.color, width: 3.4, tool: 'chalk', transform: { dx: 0, dy: 0 },
+          bbox: { minX, minY, maxX, maxY, width: maxX - minX, height: maxY - minY },
+          revision: params.revision, createdAt: when, provenance: 'typed_vector',
+          textObjectId: params.objectId, textLineOffset: offset,
+          textLine: strokes.length === 0 ? { text: line, offset, contentRevision: params.revision } : undefined,
+          textSpan: { start: index, end: index + segment.length },
+          textGlyph: { text: glyph, fontSize },
+          textObjectSource: storedSource ? undefined : params.text,
+        });
+        storedSource = true;
+      }
+      x += (glyph === '\t' ? 4 : 1) * Math.max(fontSize * 0.25, metrics.advance);
+    }
+    return strokes;
+  });
+}
+
 /**
  * Classifies whether a cluster of strokes represents non-text artwork/doodle
  * vs meaningful handwriting.
@@ -1843,9 +1938,29 @@ export function segmentStrokesIntoRegions(strokes: WonderStroke[], separateHangu
   kind: 'text_candidate' | 'in_progress' | 'non_text';
 }> {
   const active = strokes.filter(
-    (s) => !s.deleted && s.tool !== 'eraser_pixel' && s.provenance !== 'ai_teaching'
+    (s) => !s.deleted && s.tool !== 'eraser_pixel' &&
+      s.provenance !== 'ai_teaching' && s.provenance !== 'rendering_fixture'
   );
   if (active.length === 0) return [];
+
+  const typedLines = new Map<string, WonderStroke[]>();
+  const ink = active.filter((stroke) => {
+    if (!stroke.textObjectId || stroke.textLineOffset === undefined) return true;
+    const key = JSON.stringify([stroke.textObjectId, stroke.textLineOffset]);
+    const group = typedLines.get(key) ?? [];
+    group.push(stroke);
+    typedLines.set(key, group);
+    return false;
+  });
+  if (typedLines.size) {
+    return [
+      ...[...typedLines.values()].map((group) => ({
+        strokes: group, wordClusters: [], bbox: mergeBoundingBoxes(group.map((stroke) => stroke.bbox)),
+        kind: 'text_candidate' as const,
+      })),
+      ...segmentStrokesIntoRegions(ink, separateHangulOccurrences),
+    ].sort((a, b) => a.bbox.minY - b.bbox.minY || a.bbox.minX - b.bbox.minX);
+  }
 
   if (separateHangulOccurrences) {
     const textInputKey = (s: WonderStroke) => {
@@ -2870,20 +2985,6 @@ function recognizeFreehandHangulCluster(
   return { text: joined, confidence: avgConf };
 }
 
-function detectLanguageFromText(text: string): WonderLanguage {
-  const hasKo = /[\uAC00-\uD7A3]/.test(text);
-  const hasVi =
-    /[ăâêôơưđàáảãạằắẳẵặầấẩẫậèéẻẽẹềếểễệìíỉĩịòóỏõọồốổỗộờớởỡợùúủũụừứửữựỳýỷỹỵ]/i.test(
-      text
-    ) || /\b(tieng han|tieng anh|muon hoc|nghia la)\b/i.test(text);
-  const hasEn = /[a-z]/i.test(text) && !hasVi;
-  if (hasKo && (hasVi || hasEn)) return 'mixed';
-  if (hasKo) return 'ko';
-  if (hasVi) return 'vi';
-  if (hasEn) return 'en';
-  return 'unknown';
-}
-
 function computeStrokeClusterSignature(cluster: WonderStroke[]): number[] {
   const merged = mergeBoundingBoxes(cluster.map((s) => s.bbox));
   const w = Math.max(1, merged.width);
@@ -2975,8 +3076,9 @@ export interface RecognitionPipelineOptions {
   separateHangulOccurrences?: boolean;
   /** Optional external multimodal / vision provider callback (cloud opt-in only) */
   externalTextOverrideByRegionId?: Record<string, { text: string; confidence: number }>;
-  /** Target learning language on this board ('auto' | 'ko' | 'en') */
+  /** Legacy recognizer preference for existing fixture callers. */
   targetLanguage?: WonderTargetLanguage;
+  recognitionLanguageMode?: WonderRecognitionLanguageMode;
 }
 
 /**
@@ -3005,10 +3107,35 @@ export function recognizeHandwritingRegions(
   const regions: WonderRecognitionRegion[] = [];
 
   segmented.forEach((seg, idx) => {
-    const regionId = `reg_${boardId}_r${revision}_${idx}`;
+    const carrier = seg.strokes.find((stroke) => stroke.textLine && stroke.textObjectId);
+    const regionId = carrier ? `reg_${carrier.textObjectId}_${carrier.textLineOffset}` : `reg_${boardId}_r${revision}_${idx}`;
     const strokeIds = seg.strokes.map((s) => s.id);
     const provenance: WonderStrokeProvenance =
       seg.strokes.find((s) => s.provenance)?.provenance ?? 'freehand_ink';
+    const inputModality = provenance === 'typed_vector' ? 'typed'
+      : provenance === 'fixture_sample' ? 'fixture' : provenance === 'user_confirmed' ? 'confirmed' : 'freehand';
+
+    if (carrier?.textLine) {
+      const { text, offset, contentRevision } = carrier.textLine;
+      const span = (start: number, end: number): WonderRecognitionSpan => {
+        const anchors = seg.strokes.filter((stroke) => stroke.textSpan &&
+          stroke.textSpan.start < end && stroke.textSpan.end > start);
+        return { text: text.slice(start, end), startIndex: start, endIndex: end, confidence: 1,
+          strokeIds: anchors.map((stroke) => stroke.id), bbox: mergeBoundingBoxes(anchors.map((stroke) => stroke.bbox)) };
+      };
+      regions.push({
+        regionId, boardId, revision, strokeIds, bbox: seg.bbox,
+        contentRevision, geometryRevision: Math.max(...seg.strokes.map((stroke) => stroke.revision)),
+        semanticRevision: contentRevision, recognizedText: text, ...classifyWonderRegionText(text),
+        textObjectId: carrier.textObjectId, textObjectOffset: offset, inputModality,
+        confidence: 1, completeness: 'complete', recognitionStatus: 'RECOGNIZED', provenance,
+        alternativeCandidates: [], providerId: 'typed-ground-truth', recognizedAt: Date.now(),
+        spans: [...text.matchAll(/\S+/gu)].map((match) => span(match.index, match.index + match[0].length)),
+        characterSpans: splitWonderTextGraphemes(text).filter(({ segment }) => /\S/u.test(segment))
+          .map(({ index, segment }) => span(index, index + segment.length)),
+      });
+      return;
+    }
 
     if (seg.kind === 'non_text') {
       regions.push({
@@ -3060,9 +3187,10 @@ export function recognizeHandwritingRegions(
       return;
     }
 
-    const hintCarrier = seg.strokes.find(
-      (s) => typeof s.fixtureHintText === 'string' && s.fixtureHintText.trim().length > 0
-    );
+    const hintCarrier = (provenance === 'fixture_sample' || provenance === 'typed_vector') &&
+      seg.strokes.every((stroke) => stroke.provenance === provenance)
+      ? seg.strokes.find((stroke) => typeof stroke.fixtureHintText === 'string' && stroke.fixtureHintText.trim().length > 0)
+      : undefined;
     const external = options.externalTextOverrideByRegionId?.[regionId];
     const geoMatch =
       provenance === 'fixture_sample'
@@ -3072,6 +3200,15 @@ export function recognizeHandwritingRegions(
     const jamoWordMatches =
       !external && !hintCarrier?.fixtureHintText && !geoMatch
         ? seg.wordClusters.map((c) => {
+            if (options.recognitionLanguageMode !== undefined) {
+              const prefersLatin = options.recognitionLanguageMode === 'en' ||
+                (options.recognitionLanguageMode === 'auto' && targetLang === 'en');
+              const korean = recognizeFreehandHangulCluster(c);
+              const latin = recognizeFreehandLatinCluster(c, prefersLatin);
+              const koreanWord = korean && /^[가-힣]+$/.test(korean.text);
+              if (latin && (!korean || !koreanWord || (prefersLatin && latin.confidence >= korean.confidence))) return latin;
+              return korean ?? latin;
+            }
             if (targetLang === 'en') {
               return recognizeFreehandLatinCluster(c, true);
             }
@@ -3112,8 +3249,10 @@ export function recognizeHandwritingRegions(
       alternatives = geoMatch.alternatives;
       providerId = 'local-stroke-v2';
     } else if (allJamoMatched) {
-      const validMatches = jamoWordMatches as Array<{ text: string; confidence: number }>;
+      const validMatches = jamoWordMatches as Array<{ text: string; confidence: number; alternatives?: string[] }>;
       recognizedText = validMatches.map((m) => m.text).join(' ');
+      alternatives = validMatches.flatMap((match, index) => (match.alternatives ?? []).map((candidate) =>
+        validMatches.map((word, wordIndex) => wordIndex === index ? candidate : word.text).join(' '))).slice(0, 6);
       confidence =
         validMatches.reduce((acc, m) => acc + m.confidence, 0) / validMatches.length;
       providerId = /[A-Za-z]/.test(recognizedText) && !/[\uAC00-\uD7A3]/.test(recognizedText)
@@ -3189,16 +3328,20 @@ export function recognizeHandwritingRegions(
         confidence,
       });
 
+      const matchedGlyph = !external && !hintCarrier?.fixtureHintText && !geoMatch
+        ? (matchedJamoItems[wIdx]?.match as { glyphs?: NonNullable<ReturnType<typeof recognizeFreehandLatinCluster>>['glyphs'] })?.glyphs
+        : undefined;
       const chars = Array.from(word);
       const stepW = wordBox.width / Math.max(1, chars.length);
       chars.forEach((ch, cIdx) => {
         const cMinX = wordBox.minX + cIdx * stepW;
+        const glyph = matchedGlyph?.[cIdx];
         characterSpans.push({
           text: ch,
           startIndex: startIndex + cIdx,
           endIndex: startIndex + cIdx + 1,
-          strokeIds: cluster.map((s) => s.id),
-          bbox: {
+          strokeIds: glyph?.strokeIds ?? cluster.map((s) => s.id),
+          bbox: glyph?.bbox ?? {
             minX: cMinX,
             minY: wordBox.minY,
             maxX: cMinX + stepW,
@@ -3230,7 +3373,8 @@ export function recognizeHandwritingRegions(
       strokeIds,
       bbox: seg.bbox,
       recognizedText,
-      language: detectLanguageFromText(recognizedText),
+      ...classifyWonderRegionText(recognizedText),
+      inputModality,
       confidence,
       completeness,
       recognitionStatus: isPartialJamoMatch
@@ -3684,21 +3828,44 @@ export interface AnalyzeBoardResult {
   resolvedAnnotationIds: string[];
 }
 
-const TRANSITIVE_FOOD_OR_OBJECT_VERBS = [
-  '먹어요',
-  '먹었어요',
-  '먹습니다',
-  '마셔요',
-  '봐요',
-  '읽어요',
-  '사요',
-  '만나요',
-  '배워요',
-  '공부해요',
-  '공부했어요',
-  '좋아해요',
-  '사랑해요',
+const KOREAN_ROLE_NOUNS: ReadonlyArray<{ predicate: RegExp; nouns: ReadonlySet<string> }> = [
+  { predicate: /^(?:먹어요|먹었어요|먹습니다)$/, nouns: new Set(['사과', '바나나', '빵', '밥', '김치', '과일']) },
+  { predicate: /^(?:마셔요|마셨어요|마십니다)$/, nouns: new Set(['커피', '물', '우유', '차', '주스']) },
+  { predicate: /^(?:읽어요|읽었어요|읽습니다)$/, nouns: new Set(['책', '신문', '편지']) },
+  { predicate: /^(?:공부해요|공부했어요|배워요|배웠어요)$/, nouns: new Set(['한국어', '영어', '베트남어', '수학', '역사']) },
 ];
+const SPEAKER_TOPIC = /^(?:저는|나는|저희는|우리는)$/;
+
+function getKoreanObjectContext(tokens: readonly string[]) {
+  if (!SPEAKER_TOPIC.test(tokens[0] ?? '') || tokens.length < 3) return undefined;
+  // A single speaker topic and a matched object immediately before the final verb.
+  // Keep nested clauses or an alternative subject for general tutoring.
+  if (!tokens.slice(1, -2).every((word) => /^(?:오늘|어제|지금|아침에|저녁에|[가-힣]+에서)$/.test(word))) return undefined;
+  const verb = tokens.at(-1)!;
+  const object = tokens.at(-2)!;
+  const stem = object.slice(0, -1);
+  const role = KOREAN_ROLE_NOUNS.find(({ predicate, nouns }) => predicate.test(verb) && nouns.has(stem));
+  return role ? { object, stem, index: tokens.length - 2 } : undefined;
+}
+
+function verifyKoreanPracticeScope(text: string, tokens: string[]) {
+  const object = getKoreanObjectContext(tokens);
+  if (object && attachParticle(object.stem, '을/를') === object.object) {
+    return 'Đã kiểm trợ từ tân ngữ theo vai trò của danh từ và phụ âm cuối.';
+  }
+  const copula = text.match(/^(?:저는|나는|저희는|우리는|이거는|이건) ([가-힣]+?)(이에요|예요)[.!]?$/);
+  if (copula && attachParticle(copula[1], '이에요/예요') === copula[1] + copula[2]) {
+    return 'Đã kiểm đuôi giới thiệu 이에요/예요 theo phụ âm cuối.';
+  }
+  const negative = text.match(/^(?:저는|나는|저희는|우리는|이거는|이건) ([가-힣]+?)(이|가) 아니에요[.!]?$/);
+  if (negative && negative[2] === (hasBatchim(negative[1]) ? '이' : '가')) {
+    return 'Đã kiểm dạng 이/가 trong cấu trúc phủ định với 아니에요.';
+  }
+  if (/^(?:저는|나는|저희는|우리는) (?:어제|그저께|지난주|작년) (?:[가-힣]+에 )?(?:갔어요|왔어요|공부했어요|먹었어요)[.!]?$/.test(text)) {
+    return 'Dạng động từ quá khứ khớp với mốc thời gian trong câu luyện này.';
+  }
+  return undefined;
+}
 
 export function analyzeBoardPedagogy(params: {
   board: WonderBoardDocument;
@@ -3707,6 +3874,8 @@ export function analyzeBoardPedagogy(params: {
   existingTeachingCards: WonderTeachingCard[];
   activeWritingBox?: WonderBBox | null;
   theme?: WonderThemeTokens;
+  topicPedagogy?: { profile: import('@seed/schema').AdaptiveAiProfile; introduced: boolean; learnerScope: string;
+    focusConceptId?: string; focusIntroduced?: boolean };
 }): AnalyzeBoardResult {
   const {
     board,
@@ -3741,10 +3910,6 @@ export function analyzeBoardPedagogy(params: {
     ...existingTeachingCards.map((c) => c.geometry),
   ];
 
-  const allCompleteTexts = regions
-    .filter((r) => r.completeness === 'complete')
-    .map((r) => r.recognizedText);
-
   // Check if any existing active error annotations were self-corrected in another complete region
   for (const prevAnn of existingAnnotations) {
     if (prevAnn.status !== 'active' || !prevAnn.suggested_correction) continue;
@@ -3755,9 +3920,13 @@ export function analyzeBoardPedagogy(params: {
     ) {
       continue;
     }
-    const fixedMatch = allCompleteTexts.some((txt) =>
-      txt.includes(prevAnn.suggested_correction)
-    );
+    const originalLanguage = classifyWonderRegionText(prevAnn.recognized_text).language;
+    const fixedMatch = regions.some((region) => region.completeness === 'complete' &&
+      isWonderRegionInRecognitionScope(region, board.recognitionLanguageMode ?? 'auto') &&
+      region.language === originalLanguage && region.recognizedText !== prevAnn.recognized_text &&
+      !region.strokeIds.some((id) => prevAnn.source_stroke_ids.includes(id)) &&
+      region.recognitionStatus === 'RECOGNIZED' &&
+      region.recognizedText.normalize('NFC').trim() === fullCorrectedAnnotationText(prevAnn));
     if (fixedMatch) {
       resolvedAnnotationIds.push(prevAnn.annotation_id);
       newEvents.push({
@@ -3773,9 +3942,14 @@ export function analyzeBoardPedagogy(params: {
   }
 
   for (const region of regions) {
+    if (!isWonderRegionInRecognitionScope(region, board.recognitionLanguageMode ?? 'auto')) continue;
+    const role = getWonderRegionRole(region);
+    if (role === 'translation-pair' || role === 'translation-request' || role === 'grammar-question' || role === 'language-question' ||
+        role === 'code-switching' || role === 'non-text') continue;
     if (region.completeness === 'non_text' || region.completeness === 'in_progress') {
       continue; // AI remains silent on incomplete ink or drawings
     }
+    if (region.recognitionStatus !== 'RECOGNIZED' && region.completeness !== 'low_confidence') continue;
 
     if (region.completeness === 'low_confidence' || region.confidence < 0.62) {
       // Remain silent when handwriting is ambiguous/unrecognized (no meaningless "4 nét" feedback!)
@@ -3852,21 +4026,8 @@ export function analyzeBoardPedagogy(params: {
     // Scenario C — Complete Beginner writing Vietnamese / learning intent
     // -----------------------------------------------------------------
     const lowerVi = txt.toLowerCase();
-    if (
-      region.language === 'vi' &&
-      (lowerVi.includes('cà phê') ||
-        lowerVi.includes('trà') ||
-        lowerVi.includes('cảm ơn') ||
-        lowerVi.includes('xin lỗi') ||
-        lowerVi.includes('bao nhiêu') ||
-        lowerVi.includes('ở đâu') ||
-        lowerVi.includes('ăn') ||
-        lowerVi.includes('học') ||
-        lowerVi.includes('tiếng hàn') ||
-        lowerVi.includes('tiếng anh') ||
-        lowerVi.includes('english') ||
-        lowerVi.includes('chào'))
-    ) {
+    if (region.language === 'vi' &&
+        /(?:muốn học|chưa biết|bắt đầu học|học từ đầu|cách gọi|cách hỏi|cách chào)/.test(lowerVi)) {
       const cardAlreadyExists = existingTeachingCards.some((c) =>
         c.sourceRevision >= region.revision - 1 && c.koreanPhrase.length > 0
       );
@@ -4058,18 +4219,11 @@ export function analyzeBoardPedagogy(params: {
     // -----------------------------------------------------------------
     // Scenario B1 — Subject marker -이/-가 instead of Object marker -을/-를
     // -----------------------------------------------------------------
-    const hasTransitiveVerb = TRANSITIVE_FOOD_OR_OBJECT_VERBS.some((v) => decodedText.includes(v));
-    if (hasTransitiveVerb) {
-      // Find token with subject particle 가 or 이 following topic저는/나는
-      const objectNounSpan = findSpanByToken(
-        analysisRegion,
-        (w,) =>
-          w.length >= 2 &&
-          !w.startsWith('저') &&
-          !w.startsWith('나') &&
-          !w.startsWith('선생님') &&
-          (w.endsWith('가') || w.endsWith('이'))
-      );
+    const koreanTokens = region.language === 'ko'
+      ? analysisRegion.spans.map((span) => span.text.replace(/[.!?]+$/, '')) : [];
+    const objectContext = getKoreanObjectContext(koreanTokens);
+    if (objectContext && /[이가]$/.test(objectContext.object)) {
+      const objectNounSpan = analysisRegion.spans[objectContext.index];
       if (objectNounSpan) {
         const cleanWord = objectNounSpan.text.replace(/[.!?]/g, '');
         const stem = cleanWord.slice(0, -1);
@@ -4162,7 +4316,7 @@ export function analyzeBoardPedagogy(params: {
     ]);
     let dynamicErrorTriggered = false;
 
-    for (const sp of analysisRegion.spans) {
+    for (const [index, sp] of analysisRegion.spans.entries()) {
       const cleanWord = sp.text.replace(/[.!?]/g, '');
       if (cleanWord.length < 2) continue;
 
@@ -4170,11 +4324,20 @@ export function analyzeBoardPedagogy(params: {
       let stem = '';
       let fixed = '';
       let rule = '';
+      let adaptiveConcept: 'g-topic-eun-neun' | 'g-copula-ieyo-yeyo' | undefined;
+      const scopedCopula = params.topicPedagogy?.focusConceptId === 'g-copula-ieyo-yeyo';
 
-      if (cleanWord.endsWith('이에요') && cleanWord.length > 3) {
+      if (SPEAKER_TOPIC.test(koreanTokens[0] ?? '') && koreanTokens[index + 1] === '아니에요' &&
+          index === koreanTokens.length - 2 && /[이가]$/.test(cleanWord)) {
+        stem = cleanWord.slice(0, -1);
+        fixed = stem + (hasBatchim(stem) ? '이' : '가');
+        badFound = fixed !== cleanWord;
+        rule = `Trước 아니에요, “${stem}” ${hasBatchim(stem) ? 'có phụ âm cuối nên dùng 이' : 'kết thúc bằng nguyên âm nên dùng 가'}.`;
+      } else if (cleanWord.endsWith('이에요') && cleanWord.length > 3) {
         stem = cleanWord.slice(0, -3);
         const expected = attachParticle(stem, '이에요/예요');
-        if (expected !== cleanWord) {
+        // The full copula is also possible after a vowel. The pilot only cues a verified batchim mismatch.
+        if (expected !== cleanWord && !scopedCopula) {
           badFound = true;
           fixed = expected;
           rule = `"${stem}" không có patchim nên phải ghép đuôi -예요 (${fixed}), không dùng -이에요.`;
@@ -4183,8 +4346,9 @@ export function analyzeBoardPedagogy(params: {
         stem = cleanWord.slice(0, -2);
         if (stem !== '뭐' && stem !== '얼마') {
           const expected = attachParticle(stem, '이에요/예요');
-          if (expected !== cleanWord) {
+          if (expected !== cleanWord && (!scopedCopula || CHECKABLE_NOUN_STEMS.has(stem))) {
             badFound = true;
+            if (scopedCopula) adaptiveConcept = 'g-copula-ieyo-yeyo';
             fixed = expected;
             rule = `"${stem}" có patchim nên bắt buộc đi với -이에요 (${fixed}) thay vì -예요.`;
           }
@@ -4195,6 +4359,7 @@ export function analyzeBoardPedagogy(params: {
           const expected = attachParticle(stem, '은/는');
           if (expected !== cleanWord) {
             badFound = true;
+            adaptiveConcept = 'g-topic-eun-neun';
             fixed = expected;
             rule = `"${stem}" ${hasBatchim(stem) ? 'có patchim nên dùng -은' : 'không có patchim nên dùng -는'} (${cleanWord} -> ${fixed}).`;
           }
@@ -4215,6 +4380,29 @@ export function analyzeBoardPedagogy(params: {
 
       if (badFound && !alreadyAnnotated(cleanWord, 'particle_correction')) {
         dynamicErrorTriggered = true;
+        let correctiveModel = fixed;
+        if (adaptiveConcept && params.topicPedagogy) {
+          const source = {
+            learnerScope: params.topicPedagogy.learnerScope, sessionId: board.id, sourceId: `${region.regionId}:${sp.startIndex}`,
+            revision: region.revision, conceptId: adaptiveConcept, skill: 'written-production' as const,
+            taskId: null, topic: null, rubricVersion: null,
+          };
+          const grounding = sp.strokeIds.length > 0 && sp.strokeIds.every((id) =>
+            region.strokeIds.includes(id) && activeStrokes.some((stroke) => stroke.id === id));
+          const now = Date.now();
+          const choice = selectPedagogicalAction({ source, modality: 'board', mode: 'GUIDED_PRACTICE',
+            knowledge: pedagogicalKnowledge(params.topicPedagogy.profile, source,
+              adaptiveConcept === 'g-topic-eun-neun' ? params.topicPedagogy.introduced : Boolean(params.topicPedagogy.focusIntroduced)),
+            prerequisitesMet: true, assistance: 0, recognition: region.recognitionStatus === 'RECOGNIZED' ? 'verified' : 'uncertain',
+            judgment: 'confirmed-error', feedback: 'natural', interaction: 'ready', grounded: grounding, now });
+          if (checkPedagogyDelivery(choice, { ...source, revision: board.revision }, 'AFTER_TURN', now) !== 'ready') continue;
+          if (choice.assistance < 5) {
+            correctiveModel = '';
+            rule = adaptiveConcept === 'g-topic-eun-neun'
+              ? `Kiểm tra phụ âm cuối của “${stem}” rồi thử chọn lại trợ từ chủ đề.`
+              : `Kiểm tra phụ âm cuối của “${stem}” rồi thử chọn lại đuôi câu.`;
+          }
+        }
         const { noteBox, placement, arrow } = computeCollisionFreePlacement({
           targetBox: sp.bbox,
           desiredWidth: 252,
@@ -4241,9 +4429,9 @@ export function analyzeBoardPedagogy(params: {
             linguistic_category: 'batchim',
             severity: 'error',
             confidence: Math.min(0.95, region.confidence),
-            suggested_correction: fixed,
+            suggested_correction: correctiveModel,
             explanation: rule,
-            hint: `Gợi ý sửa: ${cleanWord} -> ${fixed}.`,
+            hint: correctiveModel ? `Gợi ý sửa: ${cleanWord} -> ${fixed}.` : rule,
             visual_style: {
               shape: 'scalloped_cloud',
               accentColor: theme.aiCorrectionHex,
@@ -4311,11 +4499,8 @@ export function analyzeBoardPedagogy(params: {
     // -----------------------------------------------------------------
     // English Grammar, Tense, Article & L1 Interference Analysis
     // -----------------------------------------------------------------
-    if (
-      (region.language === 'en' || region.language === 'mixed') &&
-      (board.targetLanguage ?? 'auto') !== 'ko'
-    ) {
-      const enIssues = analyzeEnglishPedagogyForRegion(analysisRegion);
+    const enIssues = isWonderEnglishPractice(region) ? analyzeEnglishPedagogyForRegion(region) : [];
+    if (enIssues.length > 0) {
       for (const issue of enIssues) {
         regionHadError = true;
         if (alreadyAnnotated(issue.targetText, issue.annotationType)) continue;
@@ -4344,6 +4529,11 @@ export function analyzeBoardPedagogy(params: {
             annotation_type: issue.annotationType,
             linguistic_category: issue.category,
             severity: 'error',
+            linguistic_verdict: {
+              verdict: 'VERIFIED_ERROR', language: 'en', scope: issue.conceptIds.join(', '),
+              transcription: txt, evidence: issue.explanationVi, provenance: 'local-english-rules',
+              limitations: 'Chỉ áp dụng cho cụm từ được đánh dấu.',
+            },
             confidence: Math.min(0.95, region.confidence),
             suggested_correction: issue.suggestedCorrection,
             explanation: issue.explanationVi,
@@ -4374,25 +4564,13 @@ export function analyzeBoardPedagogy(params: {
     );
     const anyRegionError = regionHadError || hasExistingActiveErrorInRegion;
 
-    const isCleanValidKorean =
-      !anyRegionError &&
-      region.language === 'ko' &&
-      (decodedText.includes('갔어요') ||
-        decodedText.includes('사과를 먹어요') ||
-        decodedText.includes('맛있어요') ||
-        decodedText.includes('사람이에요') ||
-        decodedText.includes('학생이에요') ||
-        decodedText.includes('오늘 학교에 가요'));
-
-    const isCleanValidEnglish =
-      !anyRegionError &&
-      (region.language === 'en' || region.language === 'mixed') &&
-      (board.targetLanguage ?? 'auto') !== 'ko' &&
-      region.spans.length >= 3 &&
-      (/[.!?]$/.test(txt.trim()) || resolvedAnnotationIds.length > 0);
+    const koreanVerification = !anyRegionError && region.language === 'ko' && region.confidence >= 0.78
+      ? verifyKoreanPracticeScope(txt, koreanTokens) : undefined;
+    const englishVerification = !anyRegionError && isWonderEnglishPractice(region)
+      ? verifyScopedEnglishSentence(region, enIssues) : undefined;
 
     if (
-      (isCleanValidKorean || isCleanValidEnglish) &&
+      (koreanVerification || englishVerification) &&
       (board.aiMode === 'tutor' ||
         board.aiMode === 'review' ||
         resolvedAnnotationIds.length > 0)
@@ -4409,13 +4587,7 @@ export function analyzeBoardPedagogy(params: {
         });
         occupiedBoxes.push(noteBox);
 
-        const praiseText = isCleanValidEnglish
-          ? resolvedAnnotationIds.length > 0
-            ? 'Great job! Câu tiếng Anh đã được sửa chính xác rồi.'
-            : 'Great job! Câu tiếng Anh đúng ngữ pháp và tự nhiên.'
-          : resolvedAnnotationIds.length > 0
-            ? '잘했어요! Đúng rồi, bạn đã tự sửa rất chuẩn.'
-            : '잘했어요! Câu viết tự nhiên và đúng tiểu từ/thì.';
+        const praiseText = englishVerification?.evidence ?? koreanVerification ?? '';
 
         createdAnnotations.push(
           buildValidatedAnnotation({
@@ -4430,10 +4602,17 @@ export function analyzeBoardPedagogy(params: {
             note_geometry: noteBox,
             arrow_path: arrow,
             annotation_type: 'positive_feedback',
-            linguistic_category: txt.includes('갔어요') || isCleanValidEnglish ? 'tense' : 'naturalness',
+            linguistic_category: 'naturalness',
             severity: 'praise',
+            linguistic_verdict: {
+              verdict: 'VERIFIED_CORRECT', language: region.language,
+              scope: englishVerification?.scope ?? 'korean-practice-construction',
+              transcription: txt, evidence: praiseText,
+              provenance: englishVerification?.provenance ?? 'local-korean-rules',
+              limitations: 'Kết quả chỉ áp dụng cho cấu trúc đã kiểm.',
+            },
             confidence: Math.min(0.95, region.confidence),
-            suggested_correction: isCleanValidEnglish ? 'Great job!' : '',
+            suggested_correction: englishVerification ? 'Great job!' : '',
             explanation: praiseText,
             hint: 'Tiếp tục thử mở rộng thêm câu mới trên bảng.',
             visual_style: {
@@ -4447,15 +4626,6 @@ export function analyzeBoardPedagogy(params: {
           })
         );
 
-        newEvents.push({
-          eventId: `evt_ok_${region.regionId}`,
-          boardId: board.id,
-          eventType: 'successful_independent_usage',
-          conceptIds: ['kc_productive_orthography'],
-          recognizedText: txt,
-          confirmed: true,
-          timestamp: Date.now(),
-        });
       }
     }
   }
@@ -4590,7 +4760,7 @@ export function describeKoreanSyllableOrWordVi(text: string): {
     return {
       header: unit.initial === 'ㅇ' && !unit.final && VOWEL_IPA[unit.vowel]
         ? `${clean} ${VOWEL_IPA[unit.vowel]}` : clean,
-      explanation: `Âm tiết Hangul ${clean} = ${parts}.${unit.initial === 'ㅇ' ? ' Phụ âm đầu ㅇ không phát âm.' : ''}${unit.final ? ` Phụ âm cuối là ${unit.final}.` : ''}`,
+      explanation: `Âm tiết Hangul ${clean} = ${parts}.${unit.initial === 'ㅇ' ? ' Phụ âm đầu ㅇ không phát âm.' : ''} ${unit.vowel} là nguyên âm.${unit.final ? ` Phụ âm cuối là ${unit.final}.` : ''}`,
       hint: EXAMPLE_BY_SYLLABLE[clean] ?? '',
     };
   }
@@ -4775,7 +4945,7 @@ export function executeGestureQuery(params: {
     };
   }
 
-  const textLang = detectLanguageFromText(text);
+  const textLang = classifyWonderRegionText(text).language;
   const singleDesc = textLang === 'en' ? null : describeKoreanSyllableOrWordVi(text);
   const enDesc = textLang === 'en' ? describeEnglishWordVi(text) : null;
   let headerCorr = '';
@@ -4820,7 +4990,7 @@ export function executeGestureQuery(params: {
       ? enDesc.explanation
       : singleDesc
         ? singleDesc.explanation
-        : `"${text}" hiện đang đúng ngữ pháp cơ bản.`;
+        : 'Bộ quy tắc cục bộ chưa xác định được điểm cần sửa trong vùng này.';
   } else if (intent === 'practice_exercise') {
     explanation = textLang === 'en'
       ? `Bài tập tiếng Anh với "${text}": hãy thử đổi câu sang thì quá khứ hoặc phủ định ngay bên dưới.`

@@ -23,16 +23,21 @@ import type {
 } from '@seed/schema';
 import {
   TALK_VOICE_PERSONAS,
+  TOPIC_TALK_PRACTICE,
+  adaptTalkFeedback,
   analyzeUtterancePedagogy,
   arbitratePedagogicalActions,
   buildTalkToWonderBoardPayload,
+  buildMissionGuidance,
   createInitialTalkSessionState,
   parseVoicePreferenceCommands,
   reduceTalkSessionState,
+  type CurriculumModalityCue,
 } from '@seed/learning-engine';
 import type { SeedLearningState } from '../store/learningStore';
 import { TalkVoiceOrb, type TalkOrbVisualState } from '../components/TalkVoiceOrb';
 import { TactileButton } from '../components/SeedArt';
+import { MissionPlan } from '../components/MissionPlan';
 import {
   TalkAudioEngine,
   computeRms,
@@ -61,6 +66,13 @@ import {
 
 interface SeedTalkScreenProps {
   learningState: SeedLearningState;
+  topicPractice?: boolean;
+  curriculumCue?: CurriculumModalityCue;
+  mission?: import('@seed/schema').MissionDefinition | null;
+  onDismissMission?: () => void;
+  onOpenSoundLab?: () => void;
+  onDismissCurriculumCue?: () => void;
+  onDismissTopicPractice?: () => void;
   onRecordTalkEvents: (events: TalkLearningEvent[]) => void;
   onOpenWonderBoard: (payload: TalkWonderBoardPayload) => void;
   onCallActiveChange?: (info: { active: boolean; micActive: boolean; muted: boolean }) => void;
@@ -102,6 +114,13 @@ function connectionCheckMessage(status: TalkPreflightStatus): string {
 
 export function SeedTalkScreen({
   learningState,
+  topicPractice = false,
+  curriculumCue,
+  mission,
+  onDismissMission,
+  onOpenSoundLab,
+  onDismissCurriculumCue,
+  onDismissTopicPractice,
   onRecordTalkEvents,
   onOpenWonderBoard,
   onCallActiveChange,
@@ -109,6 +128,7 @@ export function SeedTalkScreen({
 }: SeedTalkScreenProps) {
   const { width } = useWindowDimensions();
   const isCompact = width < 640;
+  const [allowedMissionVersion, setAllowedMissionVersion] = useState<string | null>(null);
 
   const [memory, setMemory] = useState<TalkLearningMemory>(() => loadTalkLearningMemory());
   const [gatewayUrl, setGatewayUrl] = useState<string>(() => loadTalkGatewayUrl());
@@ -384,8 +404,13 @@ export function SeedTalkScreen({
       memory: memoryRef.current,
     });
 
-    const localActions = analysis.actions.filter((action) =>
-      confidence !== null || !['EXPLAIN_GRAMMAR', 'RECAST'].includes(action.type));
+    const localActions = analysis.actions.flatMap((action) => {
+      const accepted = adaptTalkFeedback(action, sessionRef.current, {
+        profile: learningState.aiProfile, learnerScope: learningState.learnerScope,
+        recognitionVerified: confidence !== null && action.evidenceGates.recognitionReliability.passed,
+      });
+      return accepted ? [accepted] : [];
+    });
     const arb = arbitratePedagogicalActions(localActions, sessionRef.current);
     const nextCorrection =
       arb.deliverNow.find(
@@ -394,12 +419,13 @@ export function SeedTalkScreen({
           a.type === 'RECAST' ||
           a.type === 'SUGGEST_NATURAL_EXPRESSION' ||
           a.type === 'SUGGEST_REGISTER' ||
+          a.type === 'PROVIDE_HINT' ||
           a.type === 'REQUEST_ACOUSTIC_ASSESSMENT'
       ) ?? null;
 
     dispatch({
       type: 'APPLY_PEDAGOGY',
-      activeCorrection: nextCorrection ?? undefined,
+      activeCorrection: nextCorrection,
       deferred: arb.deferred,
       events: analysis.events,
     });
@@ -438,6 +464,7 @@ export function SeedTalkScreen({
     );
 
     dispatch({ type: 'START_CALL', provider, transport: transportMode, modelId });
+    if (topicPractice) dispatch({ type: 'SET_TOPIC', topic: TOPIC_TALK_PRACTICE });
 
     const audio = new TalkAudioEngine();
     audioEngineRef.current = audio;
@@ -491,6 +518,8 @@ export function SeedTalkScreen({
         : new DeepSeekCascadedTalkTransport(gwConfig);
 
     transportRef.current = transport;
+    const missionGuidance = mission && allowedMissionVersion === mission.source.version ? buildMissionGuidance(mission) : undefined;
+    setAllowedMissionVersion(null);
 
     try {
       await transport.connect({
@@ -523,12 +552,14 @@ export function SeedTalkScreen({
           },
           onUserTurnTranscript: (text, conf, turnId, revision) => {
             const action = { type: 'USER_TURN_STARTED', utteranceId: turnId } as const;
-            sessionRef.current = reduceTalkSessionState(sessionRef.current, action);
+            const finalized = { type: 'SET_CHANNELS', patch: { userAudio: 'silent' } } as const;
+            sessionRef.current = reduceTalkSessionState(reduceTalkSessionState(sessionRef.current, action), finalized);
             dispatch(action);
+            dispatch(finalized);
             handleUserUtterance(text, conf, turnId, revision);
           },
-          onAiAudioStarted: (responseId) => {
-            dispatch({ type: 'AI_AUDIO_STARTED', responseId });
+          onAiAudioStarted: (responseId, firstAudioMs, endOfTurnToAudioMs) => {
+            dispatch({ type: 'AI_AUDIO_STARTED', responseId, firstAudioMs, endOfTurnToAudioMs });
           },
           onAiAudioFinished: () => {
             dispatch({ type: 'AI_AUDIO_FINISHED' });
@@ -563,6 +594,11 @@ export function SeedTalkScreen({
             });
           },
         },
+        teachingTopic: topicPractice ? TOPIC_TALK_PRACTICE : undefined,
+        introducedCurriculum: learningState.completedLessonIds.includes('u1-l1')
+          ? ['greetings', 'basic self-introductions', '은/는', '이에요/예요']
+          : [],
+        missionGuidance,
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Không thể kết nối cuộc gọi.';
@@ -762,6 +798,17 @@ export function SeedTalkScreen({
         </View>
       </View>
 
+      {topicPractice && <View style={styles.errorBanner}>
+        <Text style={styles.errorBannerText}>Luyện 은/는. Giới thiệu một người, rồi nói một điểm khác về người đó.</Text>
+        <Pressable accessibilityRole="button" onPress={onDismissTopicPractice}><Text>Bỏ qua</Text></Pressable>
+      </View>}
+      {curriculumCue && <View style={styles.noticeBanner}>
+        <Text style={styles.noticeText}>{curriculumCue.objectiveVi}</Text>
+        <Text style={styles.noticeText}>{curriculumCue.missionVi}</Text>
+        {curriculumCue.introducedWords.length > 0 && <Text style={styles.noticeText}>{curriculumCue.introducedWords.join(' · ')}</Text>}
+        <Pressable accessibilityRole="button" onPress={onDismissCurriculumCue}><Text>Bỏ qua</Text></Pressable>
+      </View>}
+
       {/* Voice-First Main Stage */}
       <ScrollView
         style={styles.stageScroll}
@@ -771,6 +818,21 @@ export function SeedTalkScreen({
           isCallActive && styles.stageContentActiveCall,
         ]}
       >
+        {mission && <View style={{ gap: 8, width: '100%' }}>
+          <MissionPlan key={mission.source.version} mission={mission} onClose={() => {
+            setAllowedMissionVersion(null);
+            onDismissMission?.();
+          }} />
+          <TactileButton label={allowedMissionVersion === mission.source.version
+            ? 'Tắt chia sẻ bối cảnh nhiệm vụ'
+            : 'Dùng bối cảnh nhiệm vụ cho cuộc gọi kế tiếp'}
+            variant="outline" onPress={() => setAllowedMissionVersion((version) =>
+              version === mission.source.version ? null : mission.source.version)} />
+          {allowedMissionVersion === mission.source.version &&
+            <Text style={styles.noticeText}>Khi bạn bắt đầu cuộc gọi, Talk sẽ gửi bối cảnh nhiệm vụ cho Gemini Live.</Text>}
+        </View>}
+        {onOpenSoundLab && !isCallActive &&
+          <TactileButton label="Mở Sound Lab" variant="outline" onPress={onOpenSoundLab} />}
         {/* Status & Error Notices */}
         {session.lastError && (
           <View nativeID="seed-talk-error-banner" style={styles.errorBanner}>
@@ -1263,6 +1325,17 @@ export function SeedTalkScreen({
                     transport: {mergedDiag.transportType} | preflight: {session.preflightStatus}
                   </Text>
                   <Text style={styles.diagLine}>
+                    Runtime • {session.connection} • mic {session.microphone} • playback {session.playback} • {session.lifecycle}
+                  </Text>
+                  <Text style={styles.diagLine}>
+                    PCM gửi/bỏ {mergedDiag.pcmFramesSent ?? 0}/{mergedDiag.pcmFramesDropped ?? 0}
+                    {' | '}Lượt người học/provider {mergedDiag.distinctFinalUserTurns ?? 0}/{mergedDiag.providerTurnsCompleted ?? 0}
+                  </Text>
+                  <Text style={styles.diagLine}>
+                    Setup/first PCM {session.latency.connectionEstablishMs ?? '--'}/{session.latency.firstAiAudioMs ?? '--'} ms
+                    {' | '}EOT n={session.latency.endOfTurnSamplesMs.length} p50/p95 {percentiles.p50Ms ?? '--'}/{percentiles.p95Ms ?? '--'} ms
+                  </Text>
+                  <Text style={styles.diagLine}>
                     connGen: {mergedDiag.connectionGeneration} | reconnects: {mergedDiag.reconnectCount} | resumption:{' '}
                     {session.sessionResumptionHandle ? 'active' : 'none'}
                   </Text>
@@ -1280,7 +1353,11 @@ export function SeedTalkScreen({
                   </Text>
                   <Text style={styles.diagLine}>
                     transcripts(in/out): {String(mergedDiag.inputTranscriptionSeen)}/
-                    {String(mergedDiag.outputTranscriptionSeen)} | backend tasks: {mergedDiag.deepSeekTaskCount}
+                    {String(mergedDiag.outputTranscriptionSeen)} | tool/backend: {mergedDiag.providerToolRequests ?? '--'}/{mergedDiag.deepSeekTaskCount}
+                  </Text>
+                  <Text style={styles.diagLine}>
+                    Ngắt playback {session.latency.lastInterruptionCancelMs ?? '--'} ms
+                    {' | '}Delegation {session.latency.lastBackendDelegationMs ?? '--'} ms
                   </Text>
                   {mergedDiag.usageMetadata && (
                     <Text style={styles.diagLine}>

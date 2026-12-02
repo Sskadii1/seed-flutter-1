@@ -299,6 +299,8 @@ export function reduceTalkSessionState(
       return {
         ...state,
         userAudio: 'speaking',
+        activeCorrection: null,
+        deferredActions: [],
         waitingForUserPause: false,
         waitingRequestedAt: null,
         lifecycleIds: {
@@ -346,6 +348,8 @@ export function reduceTalkSessionState(
         interruption: action.kind,
         aiAudio: isBargeIn ? 'interrupted' : state.aiAudio,
         playback: isBargeIn ? 'cancelling' : state.playback,
+        activeCorrection: isBargeIn ? null : state.activeCorrection,
+        deferredActions: isBargeIn ? [] : state.deferredActions,
         backendReasoning:
           isBargeIn && action.cancelObsoleteBackend && state.backendReasoning === 'delegated'
             ? 'cancelled'
@@ -400,6 +404,8 @@ export function reduceTalkSessionState(
         previousTopic: state.activeTopic,
         activeTopic: action.topic,
         currentObjective: action.objective ?? state.currentObjective,
+        activeCorrection: null,
+        deferredActions: [],
         lifecycleIds: {
           ...state.lifecycleIds,
           transcriptRevision: state.lifecycleIds.transcriptRevision + 1,

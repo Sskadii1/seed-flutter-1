@@ -1,20 +1,39 @@
 import { unit0Data, unit1Data, type Exercise, type LearningSkill } from '@seed/schema';
+import { buildCurriculumExercise, curriculumPilot, getAdaptivePractice } from './curriculum';
 
 export const CONCEPT_CATALOGUE_VERSION = 'seed-concepts-v1';
 export const LESSON_RUBRIC_VERSION = 'seed-curriculum-rubric-v1';
+export const TOPIC_PARTICLE_TASK_ID = 'u1-l1-ex2';
+const topicPractice = curriculumPilot.practices.find((entry) => entry.taskId === TOPIC_PARTICLE_TASK_ID)!;
+export const TOPIC_TRANSFER = {
+  ...topicPractice.transfer, trainingId: TOPIC_PARTICLE_TASK_ID,
+  conceptId: topicPractice.conceptId, skill: topicPractice.skill, answer: topicPractice.transfer.answers[0],
+} as const;
+
+export const TOPIC_RETRY = {
+  ...topicPractice.retry, answer: topicPractice.retry.answers[0],
+} as const;
 
 const vocab = [
   ...unit1Data.vocabulary.map((v) => [v.id, v.hangul] as const),
   ['v-namu', '나무'], ['v-bada', '바다'], ['v-uisa', '의사'], ['v-hangugeo', '한국어'],
   ['v-coffee-two-cups', '커피 두 잔'], ['v-one-cup', '한 잔'],
+  ...curriculumPilot.vocabulary.map(({ id, ko }) => [id, ko] as const),
 ] as const;
 const concepts = [
   ['hangul-block-o', 'Khối âm tiết 오', 'hangul'],
+  ['hangul-initial-series', 'Phụ âm đầu trong khối', 'hangul'],
+  ['hangul-compound-vowel', 'Nguyên âm phức trong khối', 'hangul'],
+  ['hangul-double-batchim', 'Cụm phụ âm cuối kép', 'hangul'],
   ['p-vowel-eo-o', 'ㅓ / ㅗ', 'phoneme'], ['p-vowel-eu-u', 'ㅡ / ㅜ', 'phoneme'],
   ['p-stop-coronal', '달 / 딸 / 탈', 'phoneme'], ['p-stop-labial', '불 / 뿔 / 풀', 'phoneme'],
   ['p-batchim-n-l', '문 / 물', 'phoneme'], ['p-final-neutralization', 'Trung hòa âm cuối', 'phoneme'],
   ['p-liaison', 'Nối âm', 'phoneme'],
   ['g-topic-eun-neun', '은 / 는', 'grammar'], ['g-copula-ieyo-yeyo', '이에요 / 예요', 'grammar'],
+  ['g-copula-negative', '이/가 아니에요', 'grammar'], ['g-pointing-object', '이거 / 그거 / 저거', 'grammar'],
+  ['g-object-question', '뭐예요?', 'grammar'], ['g-object-determiner', '이/그/저 + danh từ', 'grammar'],
+  ['g-noun-possessor', 'N의 N', 'grammar'], ['g-exist-object', '이/가 있어요/없어요', 'grammar'],
+  ['g-room-description', '방에 N이/가 있어요', 'grammar'],
   ['g-object-eul-reul', '을 / 를', 'grammar'], ['g-topic-vs-subject', 'Chủ đề và chủ ngữ', 'grammar'],
   ['g-polite-register', 'Mức độ lịch sự', 'grammar'], ['g-greeting-hello', 'Lời chào', 'grammar'],
   ['g-subject-omission', 'Lược chủ ngữ theo ngữ cảnh', 'grammar'],
@@ -62,6 +81,9 @@ export const CONCEPT_RELATIONS: ReadonlyArray<{ kind: ConceptRelationKind; from:
   { kind: 'CONTRAST_WITH', from: 'p-stop-coronal', to: 'p-stop-labial' },
   { kind: 'RELATED_TO', from: 'p-final-neutralization', to: 'p-liaison' },
   { kind: 'TRANSFER_TARGET', from: 'g-copula-ieyo-yeyo', to: 'intro-identity' },
+  { kind: 'PREREQUISITE', from: 'g-copula-ieyo-yeyo', to: 'g-copula-negative' },
+  { kind: 'PREREQUISITE', from: 'g-copula-ieyo-yeyo', to: 'g-pointing-object' },
+  { kind: 'CONTRAST_WITH', from: 'g-copula-ieyo-yeyo', to: 'g-copula-negative' },
 ];
 
 export type TaskAssessment = 'recognition' | 'recall' | 'production' | 'practice';
@@ -81,7 +103,7 @@ const definitions: Record<string, TaskDefinition> = {
   'u0-l6-ex1': ['p-liaison', 'listening-discrimination', 'recognition', true],
   'u0-l6-ex2': ['v-hangugeo', 'meaning-to-form', 'recall', true],
   'u1-l1-ex1': ['v-seonsaengnim', 'form-to-meaning', 'recognition', true],
-  'u1-l1-ex2': ['g-topic-eun-neun', 'grammar-recognition', 'recognition', true],
+  [TOPIC_PARTICLE_TASK_ID]: ['g-topic-eun-neun', 'grammar-recognition', 'recognition', true],
   'u1-l1-ex3': ['intro-identity', 'written-production', 'practice', false],
   'u1-l1-ex4': ['intro-identity', 'written-production', 'recall', true],
   'u1-l2-ex1': ['v-hoesawon', 'form-to-meaning', 'recognition', true],
@@ -134,8 +156,27 @@ for (const [lessonIndex, lesson] of lessons.entries()) {
 
 export const PRACTICE_LESSONS: readonly string[] = lessons.map((lesson) => lesson.lessonId);
 
-export function resolveReviewTask(card: { itemId: string; itemType: string }, cardKey = card.itemId) {
-  const exact = [...TASKS.values()].find((task) => task.itemId === card.itemId && task.itemId === cardKey);
+export const PILOT_TASKS = new Map<string, CanonicalTask>();
+for (const practice of curriculumPilot.practices) {
+  if (TASKS.has(practice.taskId) || !getAdaptivePractice(practice.taskId, true)) continue;
+  const lesson = curriculumPilot.lessons.find(({ id }) => id === practice.lessonId);
+  if (!lesson || !CONCEPTS.has(practice.conceptId)) throw new Error(`Unmapped practice ${practice.taskId}`);
+  PILOT_TASKS.set(practice.taskId, {
+    exercise: buildCurriculumExercise(practice), lessonId: lesson.id,
+    conceptId: practice.conceptId, skill: practice.skill, assessment: 'recall',
+    assistancePolicy: 'record-help', evidenceEligible: true, requiresStoryInput: false,
+    prerequisiteLessonIds: lesson.prerequisiteLessons, prerequisiteConceptIds: practice.grammar.prerequisites,
+    itemId: practice.itemId ?? null,
+  });
+}
+
+export function getCurriculumTask(id: string): CanonicalTask | undefined {
+  return TASKS.get(id) ?? PILOT_TASKS.get(id);
+}
+
+export function resolveReviewTask(card: { itemId: string; itemType: string }, cardKey = card.itemId, includePilot = false) {
+  const tasks = includePilot ? [...TASKS.values(), ...PILOT_TASKS.values()] : [...TASKS.values()];
+  const exact = tasks.find((task) => task.itemId === card.itemId && task.itemId === cardKey);
   if (exact) return CONCEPTS.get(exact.conceptId)?.kind === card.itemType ? exact : undefined;
   if (card.itemId.includes('::') || cardKey !== card.itemId) return undefined;
   const legacyTask = TASKS.get(card.itemId);
@@ -143,6 +184,6 @@ export function resolveReviewTask(card: { itemId: string; itemType: string }, ca
   const concept = resolveConceptId(card.itemId);
   if (!concept || CONCEPTS.get(concept)?.kind !== card.itemType) return undefined;
   // Historical concept cards lacked skill. Only offer a single unambiguous path.
-  const matching = [...TASKS.values()].filter((task) => task.itemId && task.conceptId === concept);
+  const matching = tasks.filter((task) => task.itemId && task.conceptId === concept);
   return matching.length === 1 ? matching[0] : undefined;
 }

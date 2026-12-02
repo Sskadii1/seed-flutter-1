@@ -1,9 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
-import type { Exercise, LearningOutcome } from '@seed/schema';
+import type { Exercise, LearningObservation, LearningOutcome } from '@seed/schema';
 import {
   composeHangulFromJamo,
   evaluateExerciseSubmission,
+  getSoundStimulus,
   type ExerciseSubmission,
   type FeedbackEvaluation,
 } from '@seed/learning-engine';
@@ -16,6 +17,10 @@ export interface ExerciseCompletion {
   firstObservedAt: number;
   outcome: LearningOutcome;
   followupOutcome?: LearningOutcome;
+  followupAssistance?: LearningObservation['assistance'];
+  assistance?: LearningObservation['assistance'];
+  transferResponse?: { answer: string; occurredAt: number };
+  practiceRubricVersion?: string;
   wrongAttempts: number;
   requeueAtEnd: boolean;
 }
@@ -24,6 +29,8 @@ interface ExerciseViewProps {
   exercise: Exercise;
   attemptId: string;
   onComplete: (result: ExerciseCompletion) => void;
+  assessmentOnly?: boolean;
+  curriculumPilot?: boolean;
 }
 
 const STAGE_LABELS: Record<number, string> = {
@@ -33,7 +40,7 @@ const STAGE_LABELS: Record<number, string> = {
   4: 'Nấc 4 • Tự gõ',
 };
 
-export function ExerciseView({ exercise, attemptId, onComplete }: ExerciseViewProps) {
+export function ExerciseView({ exercise, attemptId, onComplete, assessmentOnly = false, curriculumPilot = false }: ExerciseViewProps) {
   const [selectedOptionId, setSelectedOptionId] = useState<string | null>(null);
   const [selectedTokens, setSelectedTokens] = useState<string[]>([]);
   const [jamoTokens, setJamoTokens] = useState<string[]>([]);
@@ -50,6 +57,9 @@ export function ExerciseView({ exercise, attemptId, onComplete }: ExerciseViewPr
   const startTimeRef = useRef(Date.now());
   const firstObserved = useRef<{ at: number; outcome: LearningOutcome } | null>(null);
   const audioPlayed = useRef(false);
+  const player = useRef<HTMLAudioElement | null>(null);
+  const [stimulusCompleted, setStimulusCompleted] = useState(false);
+  const stimulus = getSoundStimulus(exercise, curriculumPilot);
 
   useEffect(() => {
     setSelectedOptionId(null);
@@ -68,11 +78,37 @@ export function ExerciseView({ exercise, attemptId, onComplete }: ExerciseViewPr
     startTimeRef.current = Date.now();
     firstObserved.current = null;
     audioPlayed.current = false;
+    setStimulusCompleted(false);
+    return () => {
+      player.current?.pause();
+      player.current = null;
+    };
   }, [exercise.id, exercise.type]);
 
   const isResolved = feedback !== null && feedback.status !== 'prompt_retry';
 
   const playExerciseAudio = () => {
+    if (stimulus && typeof Audio !== 'undefined') {
+      player.current?.pause();
+      const current = new Audio(stimulus.asset);
+      player.current = current;
+      current.onended = () => {
+        if (player.current !== current) return;
+        audioPlayed.current = true;
+        setStimulusCompleted(true);
+        setActiveAudioInfo('Đã nghe âm mẫu tổng hợp.');
+      };
+      const onError = () => {
+        if (player.current === current) setActiveAudioInfo('Không phát được âm mẫu. Bạn có thể thử lại hoặc bỏ qua.');
+      };
+      current.onerror = onError;
+      void current.play().catch(onError);
+      return;
+    }
+    if (stimulus) {
+      setActiveAudioInfo('Thiết bị này chưa phát được âm mẫu.');
+      return;
+    }
     if (exercise.type === 'hvpt_minimal_pair') {
       const target = exercise.options.find((o) => o.id === exercise.targetOptionId);
       const variant = exercise.audioVariants[variantIdx % exercise.audioVariants.length];
@@ -128,13 +164,15 @@ export function ExerciseView({ exercise, attemptId, onComplete }: ExerciseViewPr
 
   const handleSubmit = (forceReveal = false) => {
     const submission = buildSubmission() ?? { kind: 'text', text: '' };
-    const result = evaluateExerciseSubmission({
+    const evaluation = evaluateExerciseSubmission({
       exercise,
       submission,
       attemptNumber,
       forceReveal,
       responseTimeMs: Date.now() - startTimeRef.current,
     });
+    const result = assessmentOnly && evaluation.status === 'prompt_retry'
+      ? evaluateExerciseSubmission({ exercise, submission, attemptNumber: 1, forceReveal: true }) : evaluation;
     if (!firstObserved.current) {
       const needsAudio = exercise.type === 'hvpt_minimal_pair' || exercise.type === 'audio_dictation';
       const outcome: LearningOutcome = forceReveal ? 'NO_RESPONSE'
@@ -173,7 +211,7 @@ export function ExerciseView({ exercise, attemptId, onComplete }: ExerciseViewPr
         <Text style={styles.stageBadgeText}>{STAGE_LABELS[exercise.stage]}</Text>
       </View>
 
-      <Text style={styles.prompt}>{exercise.promptVi}</Text>
+      <Text style={styles.prompt}>{stimulus ? 'Nghe âm mẫu rồi chọn chữ bạn nghe được.' : exercise.promptVi}</Text>
 
       {(exercise.type === 'hvpt_minimal_pair' ||
         exercise.type === 'audio_dictation' ||
@@ -186,10 +224,12 @@ export function ExerciseView({ exercise, attemptId, onComplete }: ExerciseViewPr
           >
             <GeometricBadge name="audio" size={28} />
             <Text style={styles.audioBtnText}>
-              {exercise.type === 'hvpt_minimal_pair' ? 'Nghe giọng mới' : 'Nghe phát âm'}
+              {stimulus ? 'Nghe câu hỏi' : exercise.type === 'hvpt_minimal_pair' ? 'Nghe lại âm' : 'Nghe phát âm'}
             </Text>
           </Pressable>
           {activeAudioInfo && <Text style={styles.audioMeta}>{activeAudioInfo}</Text>}
+          {stimulus && !stimulusCompleted && !isResolved &&
+            <TactileButton label="Bỏ qua phần nghe" variant="outline" onPress={() => handleSubmit(true)} />}
         </View>
       )}
 
@@ -206,11 +246,11 @@ export function ExerciseView({ exercise, attemptId, onComplete }: ExerciseViewPr
                 : 'label' in opt
                   ? opt.label
                   : opt.text;
-            const sub = 'ipa' in opt ? `/${opt.ipa}/ • ${opt.meaningVi}` : undefined;
+            const sub = 'ipa' in opt && (!stimulus || isResolved) ? `/${opt.ipa}/ • ${opt.meaningVi}` : undefined;
             return (
               <Pressable
                 key={opt.id}
-                disabled={isResolved}
+                disabled={isResolved || Boolean(stimulus && !stimulusCompleted)}
                 style={({ pressed }) => [
                   styles.optionCard,
                   isSelected && styles.optionSelected,
@@ -397,11 +437,11 @@ export function ExerciseView({ exercise, attemptId, onComplete }: ExerciseViewPr
             <TactileButton
               label={exercise.type === 'shadowing_speak' ? 'Hoàn thành lượt luyện' : 'Kiểm tra'}
               variant="caramel"
-              disabled={!hasInput && exercise.type !== 'shadowing_speak'}
+              disabled={(Boolean(stimulus) && !stimulusCompleted) || (!hasInput && exercise.type !== 'shadowing_speak')}
               onPress={() => handleSubmit(false)}
               style={{ flex: 1 }}
             />
-            {attemptNumber === 2 && (
+            {attemptNumber === 2 && !assessmentOnly && (
               <TactileButton
                 label="Xem đáp án"
                 variant="outline"

@@ -25,7 +25,7 @@ function findConnectorArrowStrokes(
   const freeConnectors = strokes.filter(
     (s) =>
       !s.deleted &&
-      s.provenance !== 'ai_teaching' &&
+      s.provenance !== 'ai_teaching' && s.provenance !== 'rendering_fixture' &&
       !assignedIds.has(s.id) &&
       s.points.length >= 2
   );

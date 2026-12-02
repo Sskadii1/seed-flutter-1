@@ -120,6 +120,9 @@ export function validateVisionJson(obj) {
       : [lang],
     recognitionStatus: status,
     confidence: conf,
+    script: ['hangul', 'latin', 'mixed', 'numeric', 'unknown'].includes(obj.script) ? obj.script : 'unknown',
+    uncertain_character_offsets: Array.isArray(obj.uncertain_character_offsets) ? obj.uncertain_character_offsets
+      .filter((offset) => Number.isInteger(offset) && offset >= 0 && offset < rawTx.length).slice(0, 60) : [],
     alternatives,
     alternative_candidates: alternatives,
     content_type: VALID_CONTENT_TYPES.has(obj.content_type) ? obj.content_type : 'unknown',
@@ -194,6 +197,7 @@ export async function POST(req) {
       'For Hangul, read each occurrence independently. Use the spatial side of the branch relative to the stem: ㅏ/ㅑ right, ㅓ/ㅕ left, ㅗ/ㅛ above, ㅜ/ㅠ below. A small gap, open loop, or tilt can still belong to the same block. Inspect any final consonant. If competing readings remain, use AMBIGUOUS and list the alternatives.',
       'CRITICAL: Preserve learner errors verbatim! NEVER auto-correct Hangul spelling, particles, batchim, spacing, English tense/articles/S-V agreement, or punctuation.',
       'Include punctuation such as ".", "?", "!" verbatim in recognizedText and raw_transcription.',
+      'Report script (hangul, latin, mixed, numeric, or unknown), uncertain_character_offsets (zero-based UTF-16 offsets into verbatim text), and uncertain_regions when you cannot read an occurrence. Mark ambiguous readings instead of guessing missing letters.',
       'Determine the hierarchical content_type (single_character, hangul_syllable, word, phrase, sentence, paragraph, user_question, free_drawing, mixed_content) and completeness_status.',
       'Estimate normalized bboxNorm (0..1 relative to crop width/height) for each eojeol/word token in words.',
       'Return strict JSON only:',
@@ -222,8 +226,8 @@ export async function POST(req) {
     );
 
     if (!result.ok || !result.resp) {
-      console.error('[api/wonder/recognize] all vision upstreams failed:', result.errors);
-      return jsonResponse({ recognitionStatus: 'PROVIDER_UNAVAILABLE', errors: result.errors }, 502);
+      console.error('[api/wonder/recognize] vision upstreams unavailable');
+      return jsonResponse({ recognitionStatus: 'PROVIDER_UNAVAILABLE', error: 'VISION_UPSTREAM_UNAVAILABLE' }, 502);
     }
 
     const data = await result.resp.json();

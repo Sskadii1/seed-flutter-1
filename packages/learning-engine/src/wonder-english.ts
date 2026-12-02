@@ -127,6 +127,9 @@ const LATIN_GLYPH_MAP: Record<string, ReadonlyArray<NormStroke>> = {
   ',': [[[0.52, 0.74], [0.42, 0.92]]],
   '-': [[[0.22, 0.54], [0.78, 0.54]]],
   ':': [[[0.48, 0.36], [0.52, 0.42]], [[0.48, 0.72], [0.52, 0.78]]],
+  '!': [[[0.5, 0.12], [0.5, 0.67]], [[0.5, 0.85], [0.5, 0.88]]],
+  '?': [[[0.25, 0.25], [0.4, 0.12], [0.66, 0.12], [0.76, 0.29], [0.62, 0.42], [0.5, 0.53], [0.5, 0.67]],
+    [[0.5, 0.85], [0.5, 0.88]]],
 };
 
 /**
@@ -185,7 +188,7 @@ function resamplePolyline(pts: ReadonlyArray<readonly [number, number]>, n: numb
 function normalizeStrokeGroupCloud(
   groups: ReadonlyArray<ReadonlyArray<readonly [number, number]>>,
   pointsPerStroke = 12
-): { pts: Array<[number, number]>; aspect: number; strokeCount: number } {
+): { pts: Array<[number, number]>; aspect: number; strokeCount: number; loops: number } {
   let minX = Infinity;
   let minY = Infinity;
   let maxX = -Infinity;
@@ -205,13 +208,22 @@ function normalizeStrokeGroupCloud(
   const padX = (scaleX - w) / 2;
   const padY = (scaleY - h) / 2;
   const pts: Array<[number, number]> = [];
+  let loops = 0;
   for (const g of groups) {
+    if (g.length >= 5) {
+      const first = g[0];
+      const last = g[g.length - 1];
+      const width = Math.max(...g.map(([x]) => x)) - Math.min(...g.map(([x]) => x));
+      const height = Math.max(...g.map(([, y]) => y)) - Math.min(...g.map(([, y]) => y));
+      if (Math.min(width, height) >= Math.max(width, height) * 0.3 &&
+          Math.hypot(last[0] - first[0], last[1] - first[1]) <= Math.min(width, height) * 0.35) loops++;
+    }
     const sampled = resamplePolyline(g, pointsPerStroke);
     for (const [x, y] of sampled) {
       pts.push([(x - minX + padX) / scaleX, (y - minY + padY) / scaleY]);
     }
   }
-  return { pts, aspect: w / h, strokeCount: groups.length };
+  return { pts, aspect: w / h, strokeCount: groups.length, loops };
 }
 
 function symmetricChamferDist(a: ReadonlyArray<readonly [number, number]>, b: ReadonlyArray<readonly [number, number]>): number {
@@ -236,10 +248,11 @@ interface LatinTemplate {
   pts: Array<[number, number]>;
   aspect: number;
   strokeCount: number;
+  loops: number;
 }
 
 const RECOGNIZABLE_LATIN_CHARS =
-  'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz';
+  'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz!?';
 
 const LATIN_TEMPLATES: LatinTemplate[] = Array.from(RECOGNIZABLE_LATIN_CHARS).map((ch) => {
   const cloud = normalizeStrokeGroupCloud(LATIN_GLYPH_MAP[ch]);
@@ -260,9 +273,44 @@ const AUTO_MODE_ENGLISH_LEXICON = new Set([
   'where', 'who', 'why', 'will', 'with', 'work', 'write', 'yes', 'yesterday', 'you', 'your',
 ]);
 
+function inkBounds(stroke: WonderStroke): WonderBBox {
+  if (!stroke.points.length) return stroke.bbox;
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  for (const point of stroke.points) {
+    const x = point.x + stroke.transform.dx;
+    const y = point.y + stroke.transform.dy;
+    minX = Math.min(minX, x); maxX = Math.max(maxX, x);
+    minY = Math.min(minY, y); maxY = Math.max(maxY, y);
+  }
+  return { minX, minY, maxX, maxY, width: maxX - minX, height: maxY - minY };
+}
+
+function dotAttachment(dot: WonderBBox, body: WonderBBox): { above: boolean; rank: number } | undefined {
+  if (body.height < 6 || Math.max(dot.width, dot.height) > body.height * 0.24) return;
+  const hOffset = Math.abs((dot.minX + dot.maxX - body.minX - body.maxX) / 2);
+  const above = dot.maxY < body.minY;
+  const gap = above ? body.minY - dot.maxY : dot.minY - body.maxY;
+  if (gap < body.height * 0.08 || gap > body.height * 1.6 ||
+      hOffset > Math.max(2.5, body.height * 0.29, body.width * 0.42)) return;
+  return { above, rank: (hOffset * 2 + gap * 0.2) / body.height };
+}
+
 function groupClusterStrokesIntoLatinChars(cluster: WonderStroke[]): WonderStroke[][] {
-  const ordered = [...cluster].sort((a, b) => a.bbox.minX - b.bbox.minX || a.bbox.minY - b.bbox.minY);
-  if (ordered.length <= 1) return ordered.map((s) => [s]);
+  const bounds = new Map(cluster.map((stroke) => [stroke, inkBounds(stroke)]));
+  const attached = new Map<WonderStroke, WonderStroke>();
+  for (const dot of cluster) {
+    const candidates = cluster.flatMap((stem) => {
+      if (stem === dot) return [];
+      const attachment = dotAttachment(bounds.get(dot)!, bounds.get(stem)!);
+      return attachment ? [{ stem, rank: attachment.rank }] : [];
+    }).sort((a, b) => a.rank - b.rank);
+    if (candidates.length === 1 || (candidates.length > 1 && candidates[1].rank - candidates[0].rank > 0.1)) {
+      attached.set(dot, candidates[0].stem);
+    }
+  }
+  const ordered = [...cluster].filter((stroke) => !attached.has(stroke))
+    .sort((a, b) => bounds.get(a)!.minX - bounds.get(b)!.minX || bounds.get(a)!.minY - bounds.get(b)!.minY);
+  if (ordered.length <= 1) return ordered.map((s) => [s, ...[...attached].filter(([, body]) => body === s).map(([dot]) => dot)]);
 
   const hSamples = ordered.map((s) => s.bbox.height).filter((h) => h >= 8).sort((a, b) => a - b);
   const medianH = hSamples.length > 0 ? hSamples[Math.floor(hSamples.length / 2)] : 42;
@@ -274,6 +322,20 @@ function groupClusterStrokesIntoLatinChars(cluster: WonderStroke[]): WonderStrok
       continue;
     }
     const cur = groups[groups.length - 1];
+    const raw = bounds.get(st)!;
+    const rawCurrent = mergeBoxes(cur.map((stroke) => bounds.get(stroke)!));
+    // Touching padded boxes are common at small sizes. A genuine open gap
+    // between upright glyphs stays a boundary even when paint overlaps.
+    const openRawGap = raw.minX - rawCurrent.maxX;
+    if (openRawGap > Math.max(2.1, Math.min(raw.height, rawCurrent.height) * 0.16) &&
+        raw.height >= 6 && rawCurrent.height >= 6 && raw.width < raw.height * 0.45 &&
+        rawCurrent.width >= 6 && !cur.some((stroke) => {
+          const box = bounds.get(stroke)!;
+          return box.maxX >= raw.minX - 1.5;
+        })) {
+      groups.push([st]);
+      continue;
+    }
     let minX = Infinity;
     let maxX = -Infinity;
     let minY = Infinity;
@@ -289,24 +351,39 @@ function groupClusterStrokesIntoLatinChars(cluster: WonderStroke[]): WonderStrok
     const overlapRatio = overlapX / minW;
     const gap = st.bbox.minX - maxX;
 
-    const isTinyDotOverStem =
-      st.bbox.width <= 16 &&
-      st.bbox.height <= 16 &&
-      st.bbox.minX >= minX - 12 &&
-      st.bbox.maxX <= maxX + 12;
-
-    if (overlapRatio >= 0.22 || gap <= Math.max(3, medianH * 0.08) || isTinyDotOverStem) {
+    if (overlapRatio >= 0.22 || gap <= Math.max(3, medianH * 0.08)) {
       cur.push(st);
     } else {
       groups.push([st]);
     }
   }
+  for (const [dot, body] of attached) groups.find((group) => group.includes(body))?.push(dot);
   return groups;
+}
+
+function recognizeDetachedMark(strokes: WonderStroke[]): { ch: string; confidence: number; alternatives?: string[] } | undefined {
+  if (strokes.length !== 2) return;
+  const sorted = [...strokes].sort((a, b) => inkBounds(a).height - inkBounds(b).height);
+  const dot = inkBounds(sorted[0]);
+  const stem = inkBounds(sorted[1]);
+  const attachment = dotAttachment(dot, stem);
+  if (!attachment) return;
+  const slender = stem.width <= Math.max(1.5, stem.height * 0.24);
+  if (!attachment.above) return slender ? { ch: '!', confidence: 0.91 } : undefined;
+  if (slender) return { ch: 'i', confidence: 0.94, alternatives: ['j'] };
+  const stroke = sorted[1];
+  const upper = stroke.points.filter((point) => point.y + stroke.transform.dy < stem.minY + stem.height * 0.55);
+  const lower = stroke.points.filter((point) => point.y + stroke.transform.dy > stem.minY + stem.height * 0.68);
+  const x = (points: typeof stroke.points) => points.reduce((sum, point) => sum + point.x, 0) / points.length;
+  if (upper.length && lower.length && stem.width <= stem.height * 0.65 &&
+      Math.abs(x(upper) - x(lower)) >= stem.height * 0.16) return { ch: 'j', confidence: 0.91, alternatives: ['i'] };
 }
 
 function matchSingleLatinCharCluster(
   strokes: WonderStroke[]
-): { ch: string; confidence: number } | null {
+): { ch: string; confidence: number; alternatives?: string[] } | null {
+  const detached = recognizeDetachedMark(strokes);
+  if (detached) return detached;
   const mergedW = Math.max(...strokes.map((s) => s.bbox.maxX)) - Math.min(...strokes.map((s) => s.bbox.minX));
   const mergedH = Math.max(...strokes.map((s) => s.bbox.maxY)) - Math.min(...strokes.map((s) => s.bbox.minY));
   if (mergedH < 10 || strokes.length > 5) return null;
@@ -344,7 +421,7 @@ function matchSingleLatinCharCluster(
     return { ch: '.', confidence: 0.85 };
   }
 
-  let best: { ch: string; dist: number } | null = null;
+  const candidates: Array<{ ch: string; dist: number }> = [];
   for (const tpl of LATIN_TEMPLATES) {
     if (Math.abs(tpl.strokeCount - obs.strokeCount) > 1) continue;
     const expectedNaturalAspect = tpl.aspect * 0.65;
@@ -355,15 +432,18 @@ function matchSingleLatinCharCluster(
 
     const d = symmetricChamferDist(obs.pts, tpl.pts);
     const strokePenalty = tpl.strokeCount === obs.strokeCount ? 0 : 0.035;
-    const total = d + strokePenalty;
-    if (!best || total < best.dist) {
-      best = { ch: tpl.ch, dist: total };
-    }
+    // Point clouds flatten stroke topology. Preserve a clearly closed bowl as independent evidence.
+    const closurePenalty = Math.min(1, Math.abs(tpl.loops - obs.loops)) * 0.10;
+    candidates.push({ ch: tpl.ch, dist: d + strokePenalty + closurePenalty });
   }
 
+  candidates.sort((left, right) => left.dist - right.dist);
+  const [best, ...others] = candidates;
   if (!best || best.dist > 0.22) return null;
   const conf = Math.max(0.76, Math.min(0.95, 1.0 - best.dist * 1.1));
-  return { ch: best.ch, confidence: conf };
+  return { ch: best.ch, confidence: conf,
+    alternatives: others.filter((candidate) => candidate.dist <= Math.min(best.dist + 0.035, 0.22))
+      .slice(0, 2).map((candidate) => candidate.ch) };
 }
 
 /**
@@ -374,26 +454,21 @@ function matchSingleLatinCharCluster(
 export function recognizeFreehandLatinCluster(
   cluster: WonderStroke[],
   allowSingleLetter = false
-): { text: string; confidence: number } | null {
+): { text: string; confidence: number; alternatives: string[]; glyphs: { text: string; strokeIds: string[]; bbox: WonderBBox }[] } | null {
   if (cluster.length === 0) return null;
   const charGroups = groupClusterStrokesIntoLatinChars(cluster);
   if (charGroups.length === 0) return null;
-  if (!allowSingleLetter && charGroups.length < 2) return null;
 
-  const wordMaxH = Math.max(
-    1,
-    ...charGroups.map(
-      (cg) => Math.max(...cg.map((s) => s.bbox.maxY)) - Math.min(...cg.map((s) => s.bbox.minY))
-    )
-  );
-  const rawDecoded: Array<{ ch: string; h: number; confidence: number }> = [];
+  const rawDecoded: Array<{ ch: string; h: number; confidence: number; alternatives?: string[] }> = [];
   for (const cg of charGroups) {
     const match = matchSingleLatinCharCluster(cg);
     if (!match) return null;
-    const h = Math.max(...cg.map((s) => s.bbox.maxY)) - Math.min(...cg.map((s) => s.bbox.minY));
-    rawDecoded.push({ ch: match.ch, h, confidence: match.confidence });
+    const inkY = cg.flatMap((stroke) => stroke.points.map((point) => point.y + stroke.transform.dy));
+    const h = Math.max(...inkY) - Math.min(...inkY);
+    rawDecoded.push({ ...match, h });
   }
 
+  const wordMaxH = Math.max(1, ...rawDecoded.map((glyph) => glyph.h));
   const hasClearLower = rawDecoded.some((d) => /[a-z]/.test(d.ch));
   const decoded = rawDecoded.map((d, idx) => {
     if (
@@ -408,15 +483,22 @@ export function recognizeFreehandLatinCluster(
   const word = decoded.map((d) => d.ch).join('');
   const alphaOnly = word.replace(/[.!?]+$/, '');
   if (!/^[A-Za-z]+$/.test(alphaOnly)) return null;
-  if (!allowSingleLetter) {
-    if (alphaOnly.length < 2) return null;
-    if (!AUTO_MODE_ENGLISH_LEXICON.has(alphaOnly.toLowerCase())) return null;
-  } else if (alphaOnly.length === 1 && alphaOnly !== 'I' && alphaOnly !== 'a' && alphaOnly !== 'A') {
+  if (alphaOnly.length === 1) {
+    const distinct = charGroups[0].length >= 2 &&
+      (alphaOnly === 'i' || alphaOnly === 'j' || (alphaOnly === 'I' && charGroups[0].length === 3));
+    if (!distinct && (!allowSingleLetter || !['I', 'a', 'A'].includes(alphaOnly))) return null;
+  } else if (!allowSingleLetter && !AUTO_MODE_ENGLISH_LEXICON.has(alphaOnly.toLowerCase()) &&
+      !(decoded.length >= 3 && decoded.every((glyph) => glyph.confidence >= 0.9 && !glyph.alternatives?.length))) {
     return null;
   }
 
   const avgConf = decoded.reduce((acc, d) => acc + d.confidence, 0) / decoded.length;
-  return { text: word, confidence: Number(avgConf.toFixed(3)) };
+  const alternatives = [...new Set(decoded.flatMap((glyph, index) =>
+    glyph.alternatives?.map((alternative) => word.slice(0, index) + alternative + word.slice(index + 1)) ?? []))]
+    .filter((alternative) => alternative !== word).slice(0, 4);
+  return { text: word, confidence: Number(avgConf.toFixed(3)), alternatives,
+    glyphs: charGroups.map((group, index) => ({ text: decoded[index].ch,
+      strokeIds: group.map((stroke) => stroke.id), bbox: mergeBoxes(group.map((stroke) => stroke.bbox)) })) };
 }
 
 // ---------------------------------------------------------------------------
@@ -575,6 +657,81 @@ const UNCOUNTABLE_OR_PLURAL_FIX: Record<string, string> = {
   childrens: 'children',
 };
 
+const NOUN_NUMBER_PAIRS = {
+  book: 'books', pen: 'pens', student: 'students', apple: 'apples', dog: 'dogs',
+  car: 'cars', class: 'classes', box: 'boxes', lesson: 'lessons',
+  child: 'children', person: 'people', mouse: 'mice', sheep: 'sheep', fish: 'fish',
+};
+const COUNTABLE_FORMS = new Map<string, { singular: string; plural: string }>();
+for (const [singular, plural] of Object.entries(NOUN_NUMBER_PAIRS)) {
+  COUNTABLE_FORMS.set(singular, { singular, plural });
+  COUNTABLE_FORMS.set(plural, { singular, plural });
+}
+const MEASURE_AFTER_NUMBER: Readonly<Record<string, string>> = {
+  furniture: 'pieces of furniture', advice: 'pieces of advice',
+  information: 'pieces of information', homework: 'assignments',
+};
+const NUMBERS = ['zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten',
+  'eleven', 'twelve', 'thirteen', 'fourteen', 'fifteen', 'sixteen', 'seventeen', 'eighteen', 'nineteen', 'twenty'];
+
+function englishQuantity(word: string): number | undefined {
+  if (/^\d+$/.test(word)) return Number(word);
+  const value = NUMBERS.indexOf(word);
+  return value < 0 ? undefined : value;
+}
+
+function quantifiedNoun(number: string, noun: string) {
+  const quantity = englishQuantity(number);
+  if (quantity === undefined) return undefined;
+  const form = COUNTABLE_FORMS.get(noun);
+  if (form) return quantity === 1 ? form.singular : form.plural;
+  const measure = MEASURE_AFTER_NUMBER[noun];
+  return measure && quantity === 1 ? measure.replace(/^pieces/, 'piece').replace(/^assignments$/, 'assignment') : measure;
+}
+
+export interface VerifiedEnglishScope {
+  verdict: 'VERIFIED_CORRECT';
+  language: 'en';
+  scope: 'noun-number' | 'article' | 'basic-verb-form';
+  evidence: string;
+  transcription: string;
+  provenance: 'local-english-rules';
+}
+
+export function verifyScopedEnglishSentence(
+  region: WonderRecognitionRegion,
+  issues = analyzeEnglishPedagogyForRegion(region)
+): VerifiedEnglishScope | undefined {
+  if (region.language !== 'en' || region.recognitionStatus !== 'RECOGNIZED' ||
+      region.completeness !== 'complete' || issues.length || region.confidence < 0.78) return undefined;
+  const text = region.recognizedText.trim().toLowerCase().replace(/[.!]$/, '');
+  const make = (scope: VerifiedEnglishScope['scope'], evidence: string): VerifiedEnglishScope => ({
+    verdict: 'VERIFIED_CORRECT', language: 'en', scope, evidence,
+    transcription: region.recognizedText, provenance: 'local-english-rules',
+  });
+  const quantity = text.match(/^(?:(?:i|you|we|they) have|(?:he|she|it) has|(?:i|you|we|they|he|she) (?:bought|had)|there (?:are|were|is|was)) (\w+) (\w+(?: of (?:furniture|advice|information))?)$/);
+  if (quantity) {
+    const [, numeral, noun] = quantity;
+    const value = englishQuantity(numeral);
+    const existential = text.match(/^there (are|were|is|was) /)?.[1];
+    const matchesVerb = !existential || (value === 1) === /^(?:is|was)$/.test(existential);
+    const pieces = noun.match(/^(piece|pieces) of (furniture|advice|information)$/);
+    if (value !== undefined && matchesVerb && (quantifiedNoun(numeral, noun) === noun ||
+        pieces && ((value === 1) === (pieces[1] === 'piece')))) {
+      return make('noun-number', 'Số lượng và dạng danh từ khớp trong cụm được kiểm tra.');
+    }
+  }
+  const article = text.match(/^(?:(?:i|you|we|they) have|(?:he|she|it) (?:has|is)|(?:you|we|they) are|i am) (a|an) (\w+)$/);
+  if (article && ((article[1] === 'a' && CONSONANT_SOUND_NOUNS.has(article[2])) ||
+      (article[1] === 'an' && VOWEL_SOUND_NOUNS.has(article[2])))) {
+    return make('article', 'Mạo từ a/an khớp với âm đầu của danh từ trong cụm được kiểm tra.');
+  }
+  if (/^(?:i|you|we|they) agree$|^(?:he|she|it) agrees$|^(?:i|you|we|they) go home$|^(?:he|she|it) goes home$|^(?:i|you|we|they|he|she|it) went (?:home|to (?:school|work|the (?:store|park))) (?:yesterday|last (?:night|week|month|year))$|^(?:(?:i|you|we|they) (?:want|like)|(?:he|she|it) (?:wants|likes)) (?:some )?(?:milk|coffee|tea|water)$/.test(text)) {
+    return make('basic-verb-form', 'Dạng động từ khớp chủ ngữ hoặc mốc thời gian trong cấu trúc được kiểm tra.');
+  }
+  return undefined;
+}
+
 function matchCase(source: string, replacement: string): string {
   if (/^[A-Z]/.test(source) && replacement.length > 0) {
     return replacement[0].toUpperCase() + replacement.slice(1);
@@ -592,7 +749,7 @@ export function analyzeEnglishPedagogyForRegion(
     return {
       raw,
       clean,
-      lower: clean.toLowerCase(),
+      lower: clean.toLowerCase().replace(/’/g, "'"),
       trailingPunct: m?.[2] ?? '',
       span: sp,
     };
@@ -617,16 +774,22 @@ export function analyzeEnglishPedagogyForRegion(
   ) => {
     if (indices.some((idx) => coveredTokenIdx.has(idx))) return;
     const spans = indices.map((idx) => tokens[idx].span);
-    const strokeIds = Array.from(new Set(spans.flatMap((sp) => sp.strokeIds)));
+    const spanStart = spans[0].startIndex;
+    const lastToken = tokens[indices[indices.length - 1]];
+    const spanEnd = lastToken.span.endIndex -
+      (lastToken.trailingPunct && !targetText.endsWith(lastToken.trailingPunct) ? lastToken.trailingPunct.length : 0);
+    const glyphs = region.textObjectId ? region.characterSpans.filter((sp) => sp.startIndex < spanEnd && sp.endIndex > spanStart) : [];
+    const anchors = glyphs.length ? glyphs : spans;
+    const strokeIds = Array.from(new Set(anchors.flatMap((sp) => sp.strokeIds)));
     if (strokeIds.length === 0) return;
     indices.forEach((idx) => coveredTokenIdx.add(idx));
     issues.push({
-      targetText,
+      targetText: region.recognizedText.slice(spanStart, spanEnd) || targetText,
       suggestedCorrection,
-      bbox: mergeBoxes(spans.map((sp) => sp.bbox)),
+      bbox: mergeBoxes(anchors.map((sp) => sp.bbox)),
       strokeIds,
-      spanStart: spans[0].startIndex,
-      spanEnd: spans[spans.length - 1].endIndex,
+      spanStart,
+      spanEnd,
       category,
       annotationType,
       explanationVi,
@@ -640,6 +803,25 @@ export function analyzeEnglishPedagogyForRegion(
     const a = tokens[i];
     const b = tokens[i + 1];
     const prev = i > 0 ? tokens[i - 1].lower : '';
+
+    const quantity = englishQuantity(a.lower);
+    if (quantity !== undefined && i + 1 === tokens.length - 1 && tokens.length > 2) {
+      const replacement = quantifiedNoun(a.lower, b.lower);
+      if (replacement && replacement !== b.lower) {
+        const correction = matchCase(b.clean, replacement);
+        pushSpanIssue([i + 1], b.clean, correction, 'particle', 'grammar_correction',
+          `Sau “${a.clean}”, cụm này cần dùng “${correction}”.`,
+          'Kiểm tra số ít, số nhiều bất quy tắc hoặc từ chỉ đơn vị của danh từ.', ['kc_en_nouns']);
+      }
+    }
+    if ((a.lower === 'he' || a.lower === 'she' || a.lower === 'it') &&
+        (b.lower === "don't" || b.lower === 'do' && tokens[i + 2]?.lower === 'not')) {
+      const replacement = b.lower === 'do' ? 'does' : "doesn't";
+      pushSpanIssue([i + 1], b.clean, replacement, 'particle', 'grammar_correction',
+        'Ở hiện tại đơn, dùng trợ động từ does với he, she hoặc it trong câu phủ định.',
+        'Giữ động từ chính ở dạng nguyên mẫu.', ['kc_en_sv_agreement']);
+      continue;
+    }
 
     // 1. Article "a" / "an"
     if (a.lower === 'a' && VOWEL_SOUND_NOUNS.has(b.lower)) {
@@ -1324,8 +1506,8 @@ export function describeEnglishWordVi(word: string): EnglishWordDescription | nu
 
   return {
     header: `${clean} [EN]`,
-    explanation: `Từ tiếng Anh "${clean}". Hãy viết thêm chủ ngữ/động từ bên cạnh thành câu hoàn chỉnh để AI kiểm tra thì và ngữ pháp.`,
-    hint: 'Ví dụ: "I like ..." hoặc "Yesterday I ...".',
+    explanation: `Mục từ tiếng Anh “${clean}”. Bạn có thể hỏi nghĩa hoặc yêu cầu ví dụ theo ngữ cảnh.`,
+    hint: '',
   };
 }
 

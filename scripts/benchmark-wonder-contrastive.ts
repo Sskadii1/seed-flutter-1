@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import type { WonderAnnotation, WonderRecognitionDiagnosticEntry } from '../packages/schema/src/wonder-board';
@@ -26,17 +25,26 @@ type Occurrence = {
   disconnected?: boolean;
   expectedIntent?: string;
   shouldCorrect?: boolean;
+  expectedStrokeIds?: string[];
+  expectedCorrection?: string;
 };
 type ReviewCase = {
   id: string;
   source: string;
   provenance?: 'human' | 'fixture';
+  writerId?: string;
+  deviceType?: 'phone' | 'tablet' | 'desktop';
+  inputMethod?: 'finger' | 'pen' | 'mouse';
+  split?: 'train' | 'calibration' | 'test';
+  consent?: { localBenchmark: boolean; providerComparison?: boolean };
+  independentlyLabeled?: boolean;
   screenshot?: string | null;
   rawStrokes?: string | null;
   confirmedByWriter: boolean;
   occurrences: Occurrence[];
   diagnostics?: WonderRecognitionDiagnosticEntry[];
   annotations?: WonderAnnotation[];
+  visibleAnnotationIds?: string[];
   terminologyReview?: Array<{ annotationId: string; incorrect: boolean }>;
 };
 type Manifest = { dataset: string; cases: ReviewCase[] };
@@ -48,6 +56,7 @@ type Sample = {
   result: string;
   diagnostic: WonderRecognitionDiagnosticEntry;
   annotations: WonderAnnotation[];
+  visible?: boolean;
 };
 
 const metric = (hits: number, samples: number) => ({
@@ -69,6 +78,13 @@ const confusion = (samples: Sample[], key: 'result' | 'raw') => {
 
 const path = process.argv[2] ?? fileURLToPath(new URL('../docs/wonder-contrastive-regression.json', import.meta.url));
 const manifest = JSON.parse(readFileSync(path, 'utf8')) as Manifest;
+const writerSplits = new Map<string, Set<string>>();
+for (const record of manifest.cases) {
+  if (record.provenance !== 'human' || !record.writerId || !record.split) continue;
+  const splits = writerSplits.get(record.writerId) ?? new Set();
+  splits.add(record.split);
+  writerSplits.set(record.writerId, splits);
+}
 const samples: Sample[] = [];
 const pending: Array<Record<string, unknown>> = [];
 const reviewedAnnotations = new Map<string, WonderAnnotation>();
@@ -81,13 +97,16 @@ for (const record of manifest.cases) {
     const reasons = [
       record.provenance !== 'human' ? 'REAL_HANDWRITING_MISSING' : '',
       !record.confirmedByWriter || !truth ? 'WRITER_CONFIRMATION_MISSING' : '',
-      !diagnostic?.requestAttempted || !diagnostic.cropDataUrl || !diagnostic.sourceStrokeIds?.length
-        ? 'LIVE_CROP_AND_STROKE_EVIDENCE_MISSING' : '',
-      diagnostic?.recognitionStatus === 'PROVIDER_UNAVAILABLE' || diagnostic?.providerFailureReason
-        ? 'PROVIDER_RESULT_UNAVAILABLE' : '',
+      !record.independentlyLabeled ? 'INDEPENDENT_GROUND_TRUTH_REQUIRED' : '',
+      !record.consent?.localBenchmark ? 'BENCHMARK_CONSENT_REQUIRED' : '',
+      !record.writerId || !record.split || !record.deviceType || !record.inputMethod ? 'ACQUISITION_METADATA_REQUIRED' : '',
+      record.writerId && (writerSplits.get(record.writerId)?.size ?? 0) > 1 ? 'WRITER_SPLIT_LEAKAGE' : '',
+      record.split !== 'test' ? 'HELD_OUT_TEST_SPLIT_REQUIRED' : '',
+      !diagnostic?.sourceStrokeIds?.length ? 'STROKE_PROVENANCE_REQUIRED' : '',
+      diagnostic?.requestAttempted && !record.consent?.providerComparison ? 'PROVIDER_COMPARISON_CONSENT_REQUIRED' : '',
     ].filter(Boolean);
     if (reasons.length || !truth || !diagnostic) {
-      pending.push({ caseId: record.id, source: record.source, ...occurrence, reasons });
+      pending.push({ caseId: record.id, label: occurrence.label, reasons });
       continue;
     }
     const annotations = (record.annotations ?? []).filter((a) =>
@@ -98,7 +117,8 @@ for (const record of manifest.cases) {
       raw: diagnostic.rawTranscription?.trim().normalize('NFC') || '[EMPTY]',
       result: diagnostic.recognitionStatus === 'RECOGNIZED'
         ? diagnostic.recognizedText.trim().normalize('NFC') || '[EMPTY]' : `[${diagnostic.recognitionStatus}]`,
-      diagnostic, annotations,
+      diagnostic, annotations, visible: record.visibleAnnotationIds?.some((id) =>
+        annotations.some((annotation) => annotation.annotation_id === id)),
     });
   }
   if (samples.some((sample) => sample.caseId === record.id)) {
@@ -138,6 +158,30 @@ for (const [key, annotation] of annotatedExplanations) {
   }
 }
 const explicitlyCorrect = samples.filter((sample) => sample.occurrence.shouldCorrect === false);
+const recognized = samples.filter((s) => s.diagnostic.recognitionStatus === 'RECOGNIZED');
+const withGrounding = samples.filter((s) => s.occurrence.expectedStrokeIds?.length);
+const withCorrection = samples.filter((s) => s.occurrence.shouldCorrect && s.occurrence.expectedCorrection);
+const withVisibility = samples.filter((s) => s.visible !== undefined && s.annotations.length > 0);
+
+function errorRate(tokenize: (value: string) => string[]) {
+  let edits = 0;
+  let count = 0;
+  for (const sample of samples) {
+    const truth = tokenize(sample.groundTruth);
+    const output = tokenize(sample.diagnostic.recognitionStatus === 'RECOGNIZED' ? sample.result : '');
+    let previous = Array.from({ length: output.length + 1 }, (_, index) => index);
+    for (const [index, symbol] of truth.entries()) {
+      const next = [index + 1];
+      for (const [j, predicted] of output.entries()) {
+        next.push(Math.min(next[j] + 1, previous[j + 1] + 1, previous[j] + Number(symbol !== predicted)));
+      }
+      previous = next;
+    }
+    edits += previous[output.length];
+    count += truth.length;
+  }
+  return metric(edits, count);
+}
 
 const report = {
   status: !samples.length ? 'BLOCKED' : pending.length ? 'PARTIAL' : 'MEASURED',
@@ -148,6 +192,19 @@ const report = {
   pending,
   matrix: groupResults,
   metrics: {
+    cer: errorRate((value) => Array.from(value)),
+    wer: errorRate((value) => value.split(/\s+/u).filter(Boolean)),
+    exactTranscription: measured(samples, isExact),
+    recognitionCoverage: metric(recognized.length, samples.length),
+    abstentionRate: metric(samples.length - recognized.length, samples.length),
+    regionGrounding: measured(withGrounding, (s) => {
+      const expected = new Set(s.occurrence.expectedStrokeIds);
+      const actual = s.diagnostic.sourceStrokeIds ?? [];
+      return expected.size === actual.length && actual.every((id) => expected.has(id));
+    }),
+    validCorrection: measured(withCorrection, (s) => s.annotations.some((annotation) =>
+      annotation.severity === 'error' && annotation.suggested_correction === s.occurrence.expectedCorrection)),
+    annotationVisibility: measured(withVisibility, (s) => s.visible === true),
     contrastiveAccuracy: measured(contrastive, isExact),
     nearIdenticalGlyphAccuracy: measured(contrastive, isExact),
     vowelOrientationConfusionRate: measured(vowelComparisons, (s) => {
@@ -174,14 +231,11 @@ const report = {
       samples.filter((s) => s.diagnostic.teachingActivityId).length,
     ),
   },
-  occurrences: samples.map(({ caseId, occurrence, groundTruth, raw, result, diagnostic, annotations }) => ({
-    caseId, ...occurrence, groundTruth, raw, result,
+  occurrences: samples.map(({ caseId, occurrence, diagnostic, annotations }) => ({
+    caseId, label: occurrence.label,
     regionId: diagnostic.regionId, recognitionId: diagnostic.recognitionId,
-    actualInputImage: diagnostic.cropDataUrl,
-    inputImageSha256: createHash('sha256').update(Buffer.from(diagnostic.cropDataUrl!.split(',')[1], 'base64')).digest('hex'),
     sourceStrokeIds: diagnostic.sourceStrokeIds, providerId: diagnostic.providerId,
-    alternatives: diagnostic.candidateAlternatives, structure: diagnostic.structuralVerification,
-    confidence: diagnostic.confidence, intent: diagnostic.learningIntent, conceptIds: diagnostic.conceptIds,
+    status: diagnostic.recognitionStatus, intent: diagnostic.learningIntent, conceptIds: diagnostic.conceptIds,
     teachingActivityId: diagnostic.teachingActivityId, action: diagnostic.annotationDecision,
     suppressedReason: diagnostic.suppressedFeedbackReason, finalAnnotationIds: annotations.map((a) => a.annotation_id),
   })),
